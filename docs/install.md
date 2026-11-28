@@ -54,6 +54,14 @@ The three entries are:
 
 See [safety-and-hooks.md](safety-and-hooks.md) for exactly what each one does.
 
+## No terminal? Use the desktop app
+
+The Claude desktop app has a Code tab that reads the same skills folder, settings, and hooks as the terminal version. Download the repository as a ZIP from GitHub (Code, then Download ZIP), unzip it, open the folder as your project in the Code tab, and ask Claude: `Read the file named setup and tell me what it changes. Then run bash setup --dry-run.` After you check the result, ask it to run `bash setup`, and approve the command in the app. Keep the permission mode on Manual.
+
+If you would rather not run any command, download `ezstack-claude-code-skills.zip` from the Releases page, unzip it, and copy the folders inside `ezstack-skills/skills/` into the `.claude/skills` folder in your home folder. That skips the always-on guards.
+
+The Claude app's Skills page takes one zip per skill, so the Releases page also has `ez-start.zip`, `ez-idea.zip`, and the rest, with 16 of the 19 skills. Details and limits are in [desktop.md](desktop.md). `scripts/build-zips` builds all of these files.
+
 ## Installing somewhere else
 
 ```bash

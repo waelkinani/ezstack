@@ -107,6 +107,8 @@ if [ $LINK -eq 1 ]; then
   run ln -s "$SRC/bin" "$CORE/bin"
 else
   run cp -R "$SRC/bin" "$CORE/bin"
+  # A ZIP download from GitHub or a file manager can drop the executable bit. Put it back.
+  run chmod +x "$CORE/bin/"*
 fi
 run cp "$SRC/VERSION" "$CORE/VERSION"
 

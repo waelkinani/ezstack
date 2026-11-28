@@ -39,3 +39,7 @@ Add `# ezstack-allow` to that line and note why in the review.
 
 **I want to remove everything.**
 `./setup --uninstall`. Then delete `~/.ezstack` and any `ezstack-notes` folders if you want those gone too.
+
+## Uploading a skill to the Claude app fails with "Unexpected key(s) in SKILL.md frontmatter"
+
+The Claude app only accepts the header fields `name`, `description`, `license`, `compatibility`, `metadata`, and `allowed-tools`. The skill files in `skills/` use a few Claude Code-only fields. Upload the zips from the Releases page (or from `scripts/build-zips`) instead, which have those fields removed. See [desktop.md](desktop.md).

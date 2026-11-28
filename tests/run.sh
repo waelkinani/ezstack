@@ -211,6 +211,51 @@ check "uninstall removes our hooks" bash -c "! grep -q ezstack '$SET'"
 check "uninstall keeps other hooks" grep -q keepme "$SET"
 check "uninstall keeps project notes" test -f "$H/proj/ezstack-notes/01-idea.md"
 
+
+echo "== no-terminal downloads =="
+fresh_home z
+"$ROOT/scripts/build-zips" "$TMP/zips" > "$TMP/zips.out" 2>&1
+check "build-zips runs" test -f "$TMP/zips/ezstack-claude-code-skills.zip"
+n=$(ls "$TMP/zips/upload" 2>/dev/null | wc -l | tr -d ' ')
+[ "$n" = "16" ] && ok "16 upload zips (hook skills left out)" || bad "expected 16 upload zips, found $n"
+check "no upload zip for hook skills" bash -c "! ls '$TMP/zips/upload' | grep -E 'ez-(careful|freeze|guard)'"
+python3 - "$TMP/zips" > "$TMP/zipcheck.out" 2>&1 << 'PY'
+import sys, os, re, zipfile
+d = sys.argv[1]; bad = []
+allowed = {"name", "description", "license"}
+for f in sorted(os.listdir(os.path.join(d, "upload"))):
+    name = f[:-4]
+    z = zipfile.ZipFile(os.path.join(d, "upload", f))
+    names = z.namelist()
+    if names != [name + "/SKILL.md"]:
+        bad.append("%s: unexpected layout %r" % (f, names)); continue
+    t = z.read(names[0]).decode()
+    m = re.match(r"^---\n(.*?)\n---\n", t, re.S)
+    keys = set(re.findall(r"^([A-Za-z0-9_-]+):", m.group(1), re.M))
+    if not keys <= allowed: bad.append("%s: extra keys %s" % (f, sorted(keys - allowed)))
+    if "name: " + name not in m.group(1): bad.append("%s: name does not match folder" % f)
+    desc = re.search(r"^description:\s*(.*)$", m.group(1), re.M).group(1).strip('"')
+    if len(desc) > 1024: bad.append("%s: description too long" % f)
+for n in ("ez-auto", "ez-launch", "ez-ship"):
+    t = zipfile.ZipFile(os.path.join(d, "upload", n + ".zip")).read(n + "/SKILL.md").decode()
+    if "Owner types this command only" not in t: bad.append(n + ": owner-only rule missing")
+print("\n".join(bad) if bad else "ok")
+sys.exit(1 if bad else 0)
+PY
+check "upload zips follow Anthropic upload rules" test $? -eq 0
+fresh_home z2
+mkdir -p "$TMP/unz" && unzip -q "$TMP/zips/ezstack-claude-code-skills.zip" -d "$TMP/unz"
+check "code zip has INSTALL.txt" test -f "$TMP/unz/ezstack-skills/INSTALL.txt"
+mkdir -p "$S" && cp -R "$TMP/unz/ezstack-skills/skills/." "$S/"
+n=$(ls -d "$S"/ez-*/ 2>/dev/null | wc -l | tr -d ' ')
+[ "$n" = "19" ] && ok "manual copy gives 19 skills" || bad "manual copy: expected 19, found $n"
+check "manual copy keeps tools executable" test -x "$BIN/ez-notes"
+check "manual copy: doctor passes" "$BIN/ez-doctor"
+check "manual copy: ez-notes works" "$BIN/ez-notes" status
+fresh_home z3
+cp -R "$ROOT" "$TMP/repo-copy" && chmod -x "$TMP/repo-copy/bin/"* && rm -rf "$TMP/repo-copy/.git"
+"$TMP/repo-copy/setup" --no-hooks > "$TMP/setup-z3.out" 2>&1 || bash "$TMP/repo-copy/setup" --no-hooks > "$TMP/setup-z3.out" 2>&1
+check "setup restores the executable bit" test -x "$BIN/ez-notes"
 echo
 echo "passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ]

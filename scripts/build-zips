@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""build-zips: make the no-terminal downloads for EZStack.
+
+Usage: scripts/build-zips [output-folder]      (default: zips/)
+
+Builds, with fixed timestamps so the same input gives the same bytes:
+
+  ezstack-claude-code-skills.zip   For Claude Code on your computer (terminal or the
+                                   desktop app's Code tab). Unzip it, then copy the
+                                   folders inside ezstack-skills/skills/ into your
+                                   ~/.claude/skills/ folder. All 19 skills and the tools.
+  upload/ez-<name>.zip             One zip per skill for the Claude app's Skills page
+                                   (Customize, Skills, Upload a skill). Each zip has the
+                                   skill folder at its top level, with SKILL.md inside.
+  ezstack-claude-app-upload-all.zip  The upload zips above, bundled in one download.
+
+The upload zips only carry the frontmatter fields Anthropic accepts for uploads
+(name, description, license). Skills that depend on Claude Code hooks (ez-careful,
+ez-freeze, ez-guard) are left out of the upload set. Three skills that Claude Code
+marks "owner types it only" get that rule written into the body instead.
+
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+"""
+import os
+import re
+import sys
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(ROOT, "zips")
+STAMP = (2020, 1, 1, 0, 0, 0)
+UPLOAD_ALLOWED = {"name", "description", "license"}
+HOOK_SKILLS = {"ez-careful", "ez-freeze", "ez-guard"}
+OWNER_ONLY_NOTE = (
+    "> **Owner types this command only.** In Claude Code this skill is switched off for "
+    "automatic use. Here that is a rule instead: run it only when the owner types "
+    "this command. Never start it on your own.\n\n"
+)
+
+
+def add(z, arcname, data, mode=0o644):
+    info = zipfile.ZipInfo(arcname, STAMP)
+    info.compress_type = zipfile.ZIP_DEFLATED
+    info.external_attr = (0o100000 | mode) << 16
+    z.writestr(info, data)
+
+
+def read(path, binary=False):
+    with open(path, "rb" if binary else "r", **({} if binary else {"encoding": "utf-8"})) as f:
+        return f.read()
+
+
+def skill_names():
+    d = os.path.join(ROOT, "skills")
+    return sorted(n for n in os.listdir(d) if os.path.isfile(os.path.join(d, n, "SKILL.md")))
+
+
+def split_frontmatter(text):
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        raise SystemExit("no frontmatter")
+    return m.group(1), text[m.end():]
+
+
+def frontmatter_blocks(head):
+    """Top-level keys with their raw lines, so multi-line values stay together."""
+    blocks, cur = [], None
+    for line in head.split("\n"):
+        m = re.match(r"^([A-Za-z0-9_-]+):", line)
+        if m:
+            cur = [m.group(1), [line]]
+            blocks.append(cur)
+        elif cur is not None:
+            cur[1].append(line)
+    return blocks
+
+
+def upload_version(name):
+    text = read(os.path.join(ROOT, "skills", name, "SKILL.md"))
+    head, body = split_frontmatter(text)
+    keys = [b[0] for b in frontmatter_blocks(head)]
+    keep = [b for b in frontmatter_blocks(head) if b[0] in UPLOAD_ALLOWED]
+    new_head = "\n".join("\n".join(b[1]) for b in keep)
+    if "disable-model-invocation" in keys:
+        body = "\n" + OWNER_ONLY_NOTE + body.lstrip("\n")
+    return "---\n" + new_head + "\n---\n" + body
+
+
+def build_code_zip(names):
+    path = os.path.join(OUT, "ezstack-claude-code-skills.zip")
+    top = "ezstack-skills/"
+    with zipfile.ZipFile(path, "w") as z:
+        add(z, top + "INSTALL.txt", read(os.path.join(ROOT, "scripts", "zip-install.txt")))
+        for n in names:
+            base = os.path.join(ROOT, "skills", n)
+            for d, dirs, files in os.walk(base):
+                dirs.sort()
+                for f in sorted(files):
+                    full = os.path.join(d, f)
+                    rel = os.path.relpath(full, os.path.join(ROOT, "skills"))
+                    add(z, top + "skills/" + rel, read(full, True))
+        core = top + "skills/ezstack/"
+        for f in sorted(os.listdir(os.path.join(ROOT, "bin"))):
+            full = os.path.join(ROOT, "bin", f)
+            if os.path.isfile(full):
+                add(z, core + "bin/" + f, read(full, True), 0o755)
+        add(z, core + "VERSION", read(os.path.join(ROOT, "VERSION"), True))
+        add(z, core + "manifest.txt", ("\n".join(names) + "\n").encode())
+    return path
+
+
+def build_upload_zips(names):
+    os.makedirs(os.path.join(OUT, "upload"), exist_ok=True)
+    paths = []
+    for n in names:
+        if n in HOOK_SKILLS:
+            continue
+        p = os.path.join(OUT, "upload", n + ".zip")
+        with zipfile.ZipFile(p, "w") as z:
+            add(z, n + "/SKILL.md", upload_version(n).encode("utf-8"))
+        paths.append(p)
+    bundle = os.path.join(OUT, "ezstack-claude-app-upload-all.zip")
+    with zipfile.ZipFile(bundle, "w") as z:
+        add(z, "ezstack-upload/README.txt", read(os.path.join(ROOT, "scripts", "upload-readme.txt")))
+        for p in paths:
+            add(z, "ezstack-upload/" + os.path.basename(p), read(p, True))
+    return paths, bundle
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    names = skill_names()
+    code = build_code_zip(names)
+    ups, bundle = build_upload_zips(names)
+    print("built %s" % os.path.relpath(code, ROOT) if code.startswith(ROOT) else "built %s" % code)
+    print("built %d upload zips in %s" % (len(ups), os.path.join(OUT, "upload")))
+    print("built %s" % bundle)
+
+
+if __name__ == "__main__":
+    main()

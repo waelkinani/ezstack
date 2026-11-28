@@ -1,0 +1,24 @@
+EZStack for Claude Code, no terminal needed.
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+
+What is in this folder
+  skills/ez-*      19 skill folders, one per slash command
+  skills/ezstack   the helper tools the skills call (not a skill)
+
+Steps
+  1. Unzip this file. You now have a folder called ezstack-skills.
+  2. Find your Claude skills folder. It is called "skills" inside a hidden folder named ".claude" in your home folder.
+       Mac:      in Finder choose Go, then Go to Folder, and type  ~/.claude/skills
+                 (if the folder is missing, make it: create .claude first, then skills inside it)
+       Windows:  in File Explorer type  %USERPROFILE%\.claude\skills  in the address bar
+       Linux:    your file manager, with hidden files shown, then .claude/skills
+  3. Open the "skills" folder inside ezstack-skills. Select every folder in it (20 folders: ez-auto and the rest, plus ezstack).
+  4. Copy them into your .claude/skills folder. Keep the folder names exactly as they are.
+  5. Quit and reopen the Claude desktop app, or start a new session. Open the Code tab, pick your project folder, type / and look for ez-start.
+
+Good to know
+  * This path does not turn on the always-on safety guards. /ez-careful, /ez-freeze and /ez-guard still work when you call them.
+    To get the always-on guards too, use the setup route in the README (ask Claude in the Code tab to run it).
+  * The helper tools need bash and python3 on your computer. If they are missing, the skills fall back to asking you questions and writing notes by hand.
+  * If you already have a folder with the same name as one of ours, do not overwrite it blindly. Rename yours first.
+  * To remove EZStack, delete the ez-* folders and the ezstack folder from .claude/skills. Your notes in each project's ezstack-notes folder stay.

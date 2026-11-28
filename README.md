@@ -12,6 +12,7 @@ EZStack is a product line of [EZTeck](https://ezteck.vercel.app). It is MIT lice
 - [Spectrum of applications](#spectrum-of-applications)
 - [The flow](#the-flow)
 - [Install for Claude Code](#install-for-claude-code)
+- [Claude Code desktop (no terminal)](#claude-code-desktop-no-terminal)
 - [Quick start: an example session](#quick-start-an-example-session)
 - [Other agents](#other-agents)
 - [No-code mode](#no-code-mode)
@@ -123,6 +124,34 @@ Check health any time:
 
 To update, pull the repository and run `./setup` again. To remove EZStack, run `./setup --uninstall`. More detail is in [docs/install.md](docs/install.md).
 
+## Claude Code desktop (no terminal)
+
+You do not need a terminal. The Claude desktop app has a **Code** tab that runs Claude Code with a graphical interface ([Anthropic's desktop guide](https://code.claude.com/docs/en/desktop-quickstart)). The desktop app reads the same skills folder, settings files, and hooks as the terminal version, so EZStack works there.
+
+> We wrote these steps from Anthropic's documentation. We have not yet tested them inside the desktop app. If something differs on your machine, please open an issue.
+
+**Route A, recommended: let Claude run setup for you.** This installs everything, including the always-on safety guards.
+
+1. On the GitHub page for this repository, choose **Code**, then **Download ZIP**. Unzip it.
+2. Open the Claude desktop app and click the **Code** tab. In the row under the prompt box, choose **Local**, then open the unzipped folder as your project folder.
+3. Keep the permission mode on **Manual**, so Claude asks before it runs anything. Type: `Read the file named setup and tell me in plain words what it changes. Then run bash setup --dry-run and show me the result.`
+4. If you are happy with it, type: `Now run bash setup.` Approve the command when the app asks.
+5. Start a new session, or quit and reopen the app. Open your own project folder, type `/`, and pick `ez-start` (or type `/ez-start`).
+
+**Route B: copy the folders yourself, no commands at all.** Download `ezstack-claude-code-skills.zip` from the [Releases page](../../releases), unzip it, and follow `INSTALL.txt` inside. In short: copy the folders from `ezstack-skills/skills/` into the `.claude/skills` folder in your home folder. This route installs the skills and the helper tools but not the always-on guards. `/ez-careful`, `/ez-freeze`, and `/ez-guard` still work when you call them.
+
+**Route C: the Claude app's Skills page.** In the Claude app (web or desktop), go to **Customize**, then **Skills**, then **+**, **Create skill**, **Upload a skill**, and pick a zip. The Releases page has one zip per skill (`ez-start.zip`, `ez-idea.zip`, and so on) and one bundle of all of them. This gives you 16 of the 19 skills for chat and Cowork, with no helper tools and no guards. It is the right choice for the thinking roles (`ez-start`, `ez-idea`, `ez-founder`, `ez-spec`, `ez-plan`) in plain chat. Anthropic only accepts a few header fields in uploads, so these zips are built by `scripts/build-zips` with the Claude Code-only fields removed.
+
+| | Terminal | Desktop Code tab | Skills page upload |
+|---|---|---|---|
+| `/ez-` slash commands | Yes | Yes | Skills load by name; slash commands are not documented for uploads |
+| Notes saved in your project | Yes | Yes | No project folder; the skill gives you text to save |
+| Helper tools (`ez-notes`, `ez-doctor`) | Yes | Yes, needs bash and python3 | No |
+| Always-on safety guards (hooks) | Yes | Yes with Route A | No, hooks exist only in Claude Code |
+| `/ez-careful`, `/ez-freeze`, `/ez-guard` | Yes | Yes | Not included |
+
+The full research, with links to Anthropic's pages, is in [docs/desktop.md](docs/desktop.md).
+
 ## Quick start: an example session
 
 This is a short, invented session to show the feel. Your AI's wording will differ.
@@ -223,12 +252,14 @@ bin/                   helper tools and hooks (ez-notes, ez-detect, ez-probe, ..
 skills/ez-*/SKILL.md   one folder per slash command
 docs/                  install, how it works, safety, notes format, applications
 guide/                 plain-English walkthrough with a fictional example
+scripts/               build-zips: makes the no-terminal downloads
 handout/               one-page take-home
 tests/                 install and tool tests, text lint
 ```
 
 ## Docs, contributing, and license
 
+- [docs/desktop.md](docs/desktop.md) for the no-terminal routes and what works where
 - [docs/](docs/) for install, how it works, safety, the notes format, applications, other agents, and troubleshooting
 - [guide/EZStack-guide.md](guide/EZStack-guide.md) for a plain-English walkthrough
 - [handout/EZStack-one-pager.md](handout/EZStack-one-pager.md) for a one-page summary

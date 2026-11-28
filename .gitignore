@@ -15,3 +15,6 @@ tests/tmp/
 
 # A project's own handoff notes, if someone runs EZStack inside this repo
 ezstack-notes/
+
+# Built by scripts/build-zips (attached to GitHub releases instead)
+zips/
