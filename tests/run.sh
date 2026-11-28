@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# EZStack install and tool tests. Everything runs in a throwaway home folder.
+# Your real ~/.claude, ~/.ezstack, and settings are never read or changed.
+# Usage: tests/run.sh
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/ezstack-test.XXXXXX")"
+trap 'kill ${SRV_PID:-0} 2>/dev/null; rm -rf "$TMP"' EXIT
+
+pass=0; fail=0
+ok()   { pass=$((pass+1)); printf 'ok    %s\n' "$1"; }
+bad()  { fail=$((fail+1)); printf 'FAIL  %s\n' "$1"; }
+check() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else bad "$name"; fi; }
+expect_fail() { local name="$1"; shift; if "$@" >/dev/null 2>&1; then bad "$name"; else ok "$name"; fi; }
+contains() { grep -q -- "$2" <<< "$1"; }
+
+fresh_home() {
+  H="$TMP/home-$1"; mkdir -p "$H"
+  export HOME="$H" EZSTACK_HOME="$H/.ezstack"
+  unset CLAUDE_CONFIG_DIR EZ_SETTINGS
+  S="$H/.claude/skills"; CORE="$S/ezstack"; BIN="$CORE/bin"; SET="$H/.claude/settings.json"
+}
+hook_json() { printf '{"tool_name":"Bash","tool_input":{"command":%s}}' "$(python3 -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")"; }
+decision() { hook_json "$1" | "$BIN/ez-careful-check" | python3 -c 'import json,sys
+t=sys.stdin.read().strip()
+print(json.loads(t)["hookSpecificOutput"]["permissionDecision"] if t else "pass")'; }
+
+echo "== text lint =="
+check "lint-text passes" "$ROOT/tests/lint-text.sh"
+
+echo "== setup: guards on by default =="
+fresh_home default
+"$ROOT/setup" --dry-run > "$TMP/setup-dry-default.out" 2>&1
+check "dry-run default would register hooks" grep -q "would: register 3 hooks" "$TMP/setup-dry-default.out"
+check "dry-run default creates no settings" test ! -e "$SET"
+"$ROOT/setup" > "$TMP/setup-default.out" 2>&1
+cnt=$("$BIN/ez-settings-hook" list | grep -c ezstack/bin)
+[ "$cnt" = "3" ] && ok "default setup registers 3 hooks" || bad "default setup hooks: $cnt"
+check "default setup mentions hooks registered" grep -q "hooks registered" "$TMP/setup-default.out"
+fresh_home noguard
+"$ROOT/setup" --no-guards > "$TMP/setup-noguards.out" 2>&1
+check "--no-guards skips settings.json" test ! -e "$SET"
+check "--no-guards mentions not registered" grep -q "not registered" "$TMP/setup-noguards.out"
+
+echo "== setup: dry run, copy, no hooks =="
+fresh_home a
+"$ROOT/setup" --dry-run --no-hooks >/dev/null 2>&1
+check "dry run creates nothing" test ! -e "$S/ez-start"
+"$ROOT/setup" --no-hooks > "$TMP/setup-a.out" 2>&1
+check "setup exit 0" test -f "$CORE/manifest.txt"
+n=$(ls -d "$S"/ez-*/ 2>/dev/null | wc -l | tr -d ' ')
+[ "$n" = "19" ] && ok "19 skills installed" || bad "expected 19 skills, found $n"
+check "every skill has SKILL.md" bash -c "for d in '$S'/ez-*/; do test -f \"\$d/SKILL.md\" || exit 1; done"
+check "tools installed and executable" test -x "$BIN/ez-notes"
+check "settings.json not created without hooks" test ! -e "$SET"
+check "doctor passes" "$BIN/ez-doctor"
+
+echo "== setup: refuses to clobber a foreign skill =="
+fresh_home b
+mkdir -p "$S/ez-start"; echo "mine" > "$S/ez-start/SKILL.md"
+expect_fail "refuses same-named foreign skill" "$ROOT/setup" --no-hooks
+check "foreign skill untouched" grep -q mine "$S/ez-start/SKILL.md"
+check "--force replaces it" "$ROOT/setup" --no-hooks --force
+check "replaced content is EZStack" grep -q "name: ez-start" "$S/ez-start/SKILL.md"
+
+echo "== setup: hooks merge into existing settings =="
+fresh_home c
+mkdir -p "$H/.claude"
+cat > "$SET" << 'JSON'
+{
+  "permissions": {"allow": ["Bash(ls:*)"]},
+  "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/someone-elses-hook"}]}]}
+}
+JSON
+"$ROOT/setup" --hooks > "$TMP/setup-c.out" 2>&1
+check "backup written before change" bash -c "ls '$SET'.ezstack-backup-* >/dev/null"
+check "other hook preserved" grep -q someone-elses-hook "$SET"
+check "permissions preserved" grep -q 'Bash(ls:\*)' "$SET"
+cnt=$("$BIN/ez-settings-hook" list | grep -c ezstack/bin)
+[ "$cnt" = "3" ] && ok "3 EZStack hooks registered" || bad "expected 3 hooks, found $cnt"
+"$ROOT/setup" --hooks > /dev/null 2>&1
+cnt=$("$BIN/ez-settings-hook" list | grep -c ezstack/bin)
+[ "$cnt" = "3" ] && ok "re-running setup is idempotent" || bad "hooks duplicated: $cnt"
+check "settings.json is valid JSON" python3 -c "import json;json.load(open('$SET'))"
+
+echo "== settings tool refuses bad JSON =="
+fresh_home d
+mkdir -p "$H/.claude"; echo '{ not json' > "$SET"
+"$ROOT/setup" --no-hooks >/dev/null 2>&1
+expect_fail "refuses invalid JSON" "$BIN/ez-settings-hook" add PreToolUse Bash "\"$CORE/bin/ez-careful-check\""
+check "invalid file left untouched" grep -q '{ not json' "$SET"
+expect_fail "refuses non-EZStack command" "$BIN/ez-settings-hook" add PreToolUse Bash "/bin/evil"
+
+echo "== careful hook decisions =="
+fresh_home e; "$ROOT/setup" --no-hooks >/dev/null 2>&1
+for pair in \
+  "ls -la|pass" "npm test && npm run build|pass" "git checkout -b feature|pass" "rm -rf node_modules|pass" \
+  "cat .env.example|pass" "git commit -m 'remove the old rm -rf step'|pass" \
+  "rm -rf ./src|ask" "git reset --hard HEAD~1|ask" "git push origin feature|ask" "git push -f origin feature|ask" \
+  "psql -c 'DROP TABLE users'|ask" "curl -X POST https://example.com -d a=1|ask" "cat .env|ask" \
+  "vercel --prod|ask" "bash -c 'rm -rf /var/data'|ask" "echo hi; git clean -fd|ask" \
+  "rm -rf /|deny" "rm -rf ~|deny" "sudo rm -rf /etc|deny" "git push --force origin main|deny"; do
+  cmd="${pair%|*}"; want="${pair##*|}"; got="$(decision "$cmd")"
+  [ "$got" = "$want" ] && ok "careful: $want for: $cmd" || bad "careful: wanted $want got $got for: $cmd"
+done
+"$BIN/ez-config" set careful off >/dev/null
+[ "$(decision 'git reset --hard')" = "pass" ] && ok "careful off lets commands pass" || bad "careful off did not pass"
+"$BIN/ez-config" set careful on >/dev/null
+check "careful log has no command text" bash -c "! grep -q -e 'reset --hard' -e 'HEAD~1' -e 'users' -e 'src' '$EZSTACK_HOME/state/careful.log' && test -s '$EZSTACK_HOME/state/careful.log'"
+out="$(echo 'garbage' | "$BIN/ez-careful-check")"; [ -z "$out" ] && ok "bad input fails open" || bad "bad input produced output"
+expect_fail "unknown config key refused" "$BIN/ez-config" set nonsense x
+
+echo "== freeze hook =="
+mkdir -p "$TMP/proj/src" "$TMP/proj/other" "$TMP/proj/ezstack-notes"
+"$BIN/ez-freeze" on "$TMP/proj/src" >/dev/null
+fz() { printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$1" "$TMP/proj" | "$BIN/ez-freeze-check"; }
+[ -z "$(fz "$TMP/proj/src/a.txt")" ] && ok "edit inside freeze allowed" || bad "edit inside blocked"
+contains "$(fz "$TMP/proj/other/a.txt")" '"deny"' && ok "edit outside freeze denied" || bad "edit outside allowed"
+[ -z "$(fz "$TMP/proj/ezstack-notes/01-idea.md")" ] && ok "notes folder stays writable" || bad "notes blocked"
+ln -s "$TMP/proj/other" "$TMP/proj/src/escape" 2>/dev/null
+contains "$(fz "$TMP/proj/src/escape/a.txt")" '"deny"' && ok "symlink escape denied" || bad "symlink escape allowed"
+contains "$(fz "../other/a.txt")" '"deny"' && ok "relative path escape denied" || bad "relative escape allowed"
+"$BIN/ez-freeze" off >/dev/null
+[ -z "$(fz "$TMP/proj/other/a.txt")" ] && ok "freeze off allows all" || bad "freeze off still blocks"
+
+echo "== notes, detect, context, retro =="
+rm -rf "$TMP/app"; mkdir -p "$TMP/app"; cd "$TMP/app"
+git init -q . && git config user.email t@example.invalid && git config user.name Tester
+cat > package.json << 'JSON'
+{"name":"demo","scripts":{"test":"echo t","build":"echo b","lint":"echo l"},"dependencies":{"next":"1","react":"1"}}
+JSON
+echo "x" > pnpm-lock.yaml; echo "A=1" > .env.example; echo '{}' > vercel.json
+git add -A && git commit -q -m "feat: first"
+det="$("$BIN/ez-detect")"
+contains "$det" "package_manager=pnpm" && ok "detect: package manager" || bad "detect: package manager"
+contains "$det" "cmd_test=pnpm test" && ok "detect: test command" || bad "detect: test command"
+contains "$det" "deploy_hints=vercel" && ok "detect: deploy hint" || bad "detect: deploy hint"
+contains "$det" "node_hints=next,react" && ok "detect: framework hints" || bad "detect: framework hints"
+"$BIN/ez-notes" init --gitignore >/dev/null
+check "notes folder created" test -f "$TMP/app/ezstack-notes/README.md"
+check "gitignore updated" grep -qx "ezstack-notes/" "$TMP/app/.gitignore"
+contains "$("$BIN/ez-notes" next)" "run /ez-start" && ok "next before path chosen" || bad "next before path"
+"$BIN/ez-notes" set-path add >/dev/null
+contains "$("$BIN/ez-notes" next)" "/ez-idea" && ok "next on add path is idea" || bad "next on add path"
+echo "# 01" > ezstack-notes/01-idea.md
+contains "$("$BIN/ez-notes" next)" "/ez-spec" && ok "next advances after a note" || bad "next did not advance"
+"$BIN/ez-notes" approve "test action" "yes please" >/dev/null
+check "approval logged" grep -q 'owner said: "yes please"' ezstack-notes/approvals.md
+expect_fail "unknown path refused" "$BIN/ez-notes" set-path nonsense
+snap="$("$BIN/ez-context-snapshot" --write)"
+check "snapshot file written" test -f "$snap"
+check "snapshot has branch" grep -q "Branch:" "$snap"
+[ "$("$BIN/ez-context-snapshot" latest)" = "$snap" ] && ok "latest snapshot found" || bad "latest snapshot"
+echo "x" >> package.json; git commit -qam "fix: tweak"
+echo "t" > a.test.js; git add -A; git commit -qm "test: add"
+ret="$("$BIN/ez-retro-data" --days 3)"
+contains "$ret" "Commits: 3" && ok "retro counts commits" || bad "retro counts"
+contains "$ret" "Fix and revert share" && ok "retro reports fix share" || bad "retro fix share"
+sess="$(printf '{"cwd":"%s"}' "$TMP/app" | "$BIN/ez-session-start")"
+contains "$sess" "EZStack project notes found" && ok "session-start reports notes" || bad "session-start"
+cd "$ROOT"
+
+echo "== secrets scan =="
+rm -rf "$TMP/sec"; mkdir -p "$TMP/sec"; cd "$TMP/sec"
+git init -q . && git config user.email t@example.invalid && git config user.name Tester
+fake="AKIA""ABCDEFGHIJKLMNOP"
+printf 'const k = "%s";\n' "$fake" > leak.js
+echo 'hello' > clean.txt
+expect_fail "scan finds an AWS-shaped key" "$BIN/ez-secrets-scan" leak.js
+out="$("$BIN/ez-secrets-scan" leak.js 2>&1)"; contains "$out" "$fake" && bad "scan printed the full secret" || ok "scan masks the secret"
+check "scan passes a clean file" "$BIN/ez-secrets-scan" clean.txt
+printf 'KEY=abc\n' > .env; git add -f .env; git -c core.hooksPath=/dev/null commit -qm env
+expect_fail "scan flags a tracked .env" "$BIN/ez-secrets-scan" --all
+printf 'x = "%s"  # ezstack-allow\n' "$fake" > allowed.py
+check "allow marker respected" "$BIN/ez-secrets-scan" allowed.py
+cd "$ROOT"
+
+echo "== probe (local server) =="
+mkdir -p "$TMP/site"; echo "hi" > "$TMP/site/index.html"
+PORT=$((20000 + RANDOM % 20000))
+(cd "$TMP/site" && python3 -m http.server "$PORT" --bind 127.0.0.1 >/dev/null 2>&1) & SRV_PID=$!
+sleep 1
+check "probe: 200 expected and met" "$BIN/ez-probe" "http://127.0.0.1:$PORT/" --expect 200
+expect_fail "probe: unmet expectation fails" "$BIN/ez-probe" "http://127.0.0.1:$PORT/nope" --expect 200
+check "probe: 404 expected and met" "$BIN/ez-probe" "http://127.0.0.1:$PORT/nope" --expect 404
+expect_fail "probe: POST refused without allow-write" "$BIN/ez-probe" "http://127.0.0.1:$PORT/" --method POST
+check "probe: repeat works" "$BIN/ez-probe" "http://127.0.0.1:$PORT/" --repeat 2 --interval 0
+expect_fail "probe: non-http URL refused" "$BIN/ez-probe" "file:///etc/passwd"
+
+echo "== custom skills dir rewrites paths, link mode, uninstall =="
+fresh_home f
+"$ROOT/setup" --no-hooks --skills-dir "$TMP/alt-skills" >/dev/null 2>&1
+check "custom dir installed" test -f "$TMP/alt-skills/ez-plan/SKILL.md"
+check "paths rewritten for custom dir" grep -q "$TMP/alt-skills/ezstack/bin" "$TMP/alt-skills/ez-plan/SKILL.md"
+check "no default path left in copy" bash -c "! grep -q '~/.claude/skills/ezstack' '$TMP/alt-skills/ez-plan/SKILL.md'"
+fresh_home g
+"$ROOT/setup" --no-hooks --link >/dev/null 2>&1
+check "link mode makes symlinks" test -L "$S/ez-plan"
+"$ROOT/setup" --hooks >/dev/null 2>&1
+mkdir -p "$H/.claude"; python3 - "$SET" << 'PY'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p))
+d["hooks"].setdefault("Stop",[]).append({"hooks":[{"type":"command","command":"/usr/local/bin/keepme"}]})
+json.dump(d,open(p,"w"))
+PY
+mkdir -p "$H/proj/ezstack-notes"; echo n > "$H/proj/ezstack-notes/01-idea.md"
+"$ROOT/setup" --uninstall >/dev/null 2>&1
+check "uninstall removes skills" test ! -e "$S/ez-plan"
+check "uninstall removes tools" test ! -e "$CORE"
+check "uninstall removes our hooks" bash -c "! grep -q ezstack '$SET'"
+check "uninstall keeps other hooks" grep -q keepme "$SET"
+check "uninstall keeps project notes" test -f "$H/proj/ezstack-notes/01-idea.md"
+
+echo
+echo "passed: $pass   failed: $fail"
+[ "$fail" -eq 0 ]

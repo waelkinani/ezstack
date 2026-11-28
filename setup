@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# EZStack setup. Installs the skills and helper tools for Claude Code.
+# EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+#
+# Usage: ./setup [options]
+#   --hooks            register the always-on safety hooks (this is the default)
+#   --no-guards        skip the always-on hooks; do not touch settings.json
+#   --no-hooks         same as --no-guards
+#   --link             symlink to this folder instead of copying (for contributors)
+#   --skills-dir DIR   install somewhere other than ~/.claude/skills
+#   --force            replace a skill folder that EZStack did not install
+#   --uninstall        remove what EZStack installed (skills, tools, hooks). Notes are kept.
+#   --dry-run          show what would happen, change nothing
+#   -h, --help         this text
+#
+# What it does, in order:
+#   1. checks bash, python3, git
+#   2. copies each skills/ez-* folder to <skills-dir>/ez-*
+#   3. copies bin/ and VERSION to <skills-dir>/ezstack/ (not a skill, just tools)
+#   4. registers the always-on safety hooks in settings.json (backs up the file first).
+#      Pass --no-guards to skip.
+# It never edits your CLAUDE.md, never sends anything over the network, and never
+# runs anything inside your projects.
+set -euo pipefail
+
+SRC="$(cd "$(dirname "$0")" && pwd)"
+CLAUDE_HOME="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+SKILLS_DIR="$CLAUDE_HOME/skills"
+HOOKS=yes; LINK=0; FORCE=0; UNINSTALL=0; DRY=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --hooks) HOOKS=yes ;;
+    --no-guards|--no-hooks) HOOKS=no ;;
+    --link) LINK=1 ;;
+    --force) FORCE=1 ;;
+    --uninstall) UNINSTALL=1 ;;
+    --dry-run) DRY=1 ;;
+    --skills-dir) shift; [ $# -gt 0 ] || { echo "setup: --skills-dir needs a folder" >&2; exit 2; }; SKILLS_DIR="$1" ;;
+    -h|--help) awk 'NR>1 && /^#/{sub(/^# ?/,""); print; next} NR>1{exit}' "$0"; exit 0 ;;
+    *) echo "setup: unknown option $1 (try --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+CORE="$SKILLS_DIR/ezstack"
+SETTINGS="${EZ_SETTINGS:-$CLAUDE_HOME/settings.json}"
+export EZ_SETTINGS="$SETTINGS"
+say() { printf '%s\n' "$*"; }
+run() { if [ $DRY -eq 1 ]; then say "  would: $*"; else "$@"; fi; }
+
+command -v bash >/dev/null || { echo "setup: bash is required" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "setup: python3 is required (hooks and several tools use it)" >&2; exit 1; }
+command -v git >/dev/null || say "warning: git not found. Review, ship, and retro need it."
+
+uninstall() {
+  say "Removing EZStack from $SKILLS_DIR"
+  if [ -x "$CORE/bin/ez-settings-hook" ]; then
+    [ $DRY -eq 1 ] || "$CORE/bin/ez-settings-hook" remove-all
+  elif [ -x "$SRC/bin/ez-settings-hook" ] && [ -f "$SETTINGS" ]; then
+    [ $DRY -eq 1 ] || "$SRC/bin/ez-settings-hook" remove-all
+  fi
+  if [ -f "$CORE/manifest.txt" ]; then
+    while read -r s; do
+      [ -n "$s" ] || continue
+      case "$s" in ez-*) run rm -rf "$SKILLS_DIR/$s" ;; esac
+    done < "$CORE/manifest.txt"
+  fi
+  run rm -rf "$CORE"
+  say "Done. Your project notes (ezstack-notes folders) and ~/.ezstack settings were left alone."
+}
+
+if [ $UNINSTALL -eq 1 ]; then uninstall; exit 0; fi
+
+[ -d "$SRC/skills" ] && [ -d "$SRC/bin" ] || { echo "setup: run this from the EZStack folder (skills/ and bin/ not found)" >&2; exit 1; }
+
+# Names installed by an earlier run, so we only replace our own folders.
+old_manifest=""
+[ -f "$CORE/manifest.txt" ] && old_manifest="$(cat "$CORE/manifest.txt")"
+is_ours() { printf '%s\n' "$old_manifest" | grep -qxF "$1"; }
+
+skills=""
+for d in "$SRC"/skills/ez-*/; do
+  [ -f "$d/SKILL.md" ] || continue
+  skills="$skills $(basename "$d")"
+done
+[ -n "$skills" ] || { echo "setup: no skills found" >&2; exit 1; }
+
+say "EZStack $(cat "$SRC/VERSION") setup"
+say "  skills folder: $SKILLS_DIR"
+run mkdir -p "$SKILLS_DIR"
+
+# Refuse to clobber a skill with the same name that is not ours.
+for s in $skills; do
+  if [ -e "$SKILLS_DIR/$s" ] || [ -L "$SKILLS_DIR/$s" ]; then
+    if ! is_ours "$s" && [ $FORCE -ne 1 ]; then
+      echo "setup: $SKILLS_DIR/$s already exists and EZStack did not install it. Use --force to replace it." >&2
+      exit 1
+    fi
+  fi
+done
+
+# The tools folder.
+run rm -rf "$CORE"
+run mkdir -p "$CORE"
+if [ $LINK -eq 1 ]; then
+  run ln -s "$SRC/bin" "$CORE/bin"
+else
+  run cp -R "$SRC/bin" "$CORE/bin"
+fi
+run cp "$SRC/VERSION" "$CORE/VERSION"
+
+# Rewrite the tool path inside copied skills when the install folder is not the default.
+DEFAULT_CORE="$HOME/.claude/skills/ezstack"
+install_skill() {
+  local s="$1"
+  run rm -rf "$SKILLS_DIR/$s"
+  if [ $LINK -eq 1 ]; then
+    run ln -s "$SRC/skills/$s" "$SKILLS_DIR/$s"
+  else
+    run cp -R "$SRC/skills/$s" "$SKILLS_DIR/$s"
+    if [ "$CORE" != "$DEFAULT_CORE" ] && [ $DRY -eq 0 ]; then
+      python3 - "$SKILLS_DIR/$s/SKILL.md" "$CORE" << 'PY'
+import sys
+p, core = sys.argv[1], sys.argv[2]
+t = open(p, encoding="utf-8").read()
+t = t.replace("$HOME/.claude/skills/ezstack", core).replace("~/.claude/skills/ezstack", core)
+open(p, "w", encoding="utf-8").write(t)
+PY
+    fi
+  fi
+}
+for s in $skills; do install_skill "$s"; done
+if [ $DRY -eq 0 ]; then
+  for s in $skills; do echo "$s"; done > "$CORE/manifest.txt"
+  [ $LINK -eq 1 ] && say "  (linked, not copied: edits in $SRC take effect right away)"
+fi
+say "  installed $(echo $skills | wc -w | tr -d ' ') skills and the tools folder"
+
+# Hooks are on by default. --no-guards (or --no-hooks) skips them.
+HOOK_TOOL="$CORE/bin/ez-settings-hook"
+if [ "$HOOKS" = yes ] && [ $DRY -eq 0 ]; then
+  "$HOOK_TOOL" add PreToolUse "Bash" "\"$CORE/bin/ez-careful-check\""
+  "$HOOK_TOOL" add PreToolUse "Edit|Write|MultiEdit|NotebookEdit" "\"$CORE/bin/ez-freeze-check\""
+  "$HOOK_TOOL" add SessionStart "" "\"$CORE/bin/ez-session-start\""
+  say "  hooks registered in $SETTINGS"
+elif [ "$HOOKS" = yes ]; then
+  say "  would: register 3 hooks in $SETTINGS"
+else
+  say "  hooks: not registered (--no-guards). The /ez-careful, /ez-freeze and /ez-guard skills still work per session."
+  say "         To turn the always-on hooks on later: ./setup --hooks"
+fi
+
+say ""
+say "Next steps:"
+say "  1. Restart Claude Code so it sees the new skills."
+say "  2. In your project folder, run /ez-start."
+say "  3. Check health any time: $CORE/bin/ez-doctor"

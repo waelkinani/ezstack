@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""ez-freeze-check: Claude Code PreToolUse hook for Edit, Write, MultiEdit, NotebookEdit.
+
+If a freeze folder is set (see ez-freeze), any file edit outside that folder is
+denied. Writes inside the notes folder (ezstack-notes) are always allowed so the
+handoff notes keep working. With no freeze set the hook does nothing.
+Bash can still write files, so a freeze stops accidents, not a determined user.
+
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+"""
+import json
+import os
+import sys
+
+HOME = os.path.expanduser("~")
+EZ_HOME = os.environ.get("EZSTACK_HOME", os.path.join(HOME, ".ezstack"))
+FREEZE = os.path.join(EZ_HOME, "state", "freeze")
+
+def main():
+    try:
+        with open(FREEZE, encoding="utf-8") as fh:
+            root = fh.read().strip()
+        if not root:
+            return
+        data = json.load(sys.stdin)
+        ti = data.get("tool_input") or {}
+        path = ti.get("file_path") or ti.get("notebook_path") or ""
+        if not path:
+            return
+        if not os.path.isabs(path):
+            path = os.path.join(data.get("cwd") or os.getcwd(), path)
+        real = os.path.realpath(path)
+        root_real = os.path.realpath(root)
+        if real == root_real or real.startswith(root_real + os.sep):
+            return
+        if "ezstack-notes" in real.split(os.sep):
+            return
+    except Exception:
+        return  # fail open
+    out = {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": "EZStack freeze: edits are limited to %s. Ask the owner to run ez-freeze off or choose a different folder." % root_real,
+    }}
+    sys.stdout.write(json.dumps(out))
+
+if __name__ == "__main__":
+    main()

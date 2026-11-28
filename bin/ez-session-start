@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""ez-session-start: Claude Code SessionStart hook.
+
+If the project has an EZStack notes folder, add one short line of context so the
+agent knows where the project stands and can suggest /ez-resume. Prints nothing
+otherwise. Never blocks, never errors out loud.
+
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+"""
+import json
+import os
+import subprocess
+import sys
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+        cwd = data.get("cwd") or os.getcwd()
+        here = os.path.dirname(os.path.abspath(__file__))
+        env = dict(os.environ)
+        out = subprocess.run([os.path.join(here, "ez-notes"), "status", "--brief"],
+                             cwd=cwd, env=env, capture_output=True, text=True, timeout=5)
+        line = out.stdout.strip()
+        if not line or "no notes folder" in line:
+            return
+        msg = ("EZStack project notes found. " + line + ". "
+               "The owner can run /ez-resume to pick up where the last session stopped.")
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": msg}}))
+    except Exception:
+        return
+
+if __name__ == "__main__":
+    main()

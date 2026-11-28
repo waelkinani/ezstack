@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# ez-context-snapshot: capture where a project stands, so a later session can resume.
+# Usage: ez-context-snapshot            print the snapshot
+#        ez-context-snapshot --write    save it under ezstack-notes/context/ and print the path
+#        ez-context-snapshot latest     print the path of the newest saved snapshot
+# Collects git state only. It never reads file contents beyond git's own summaries.
+set -uo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/ez-lib.sh"
+NOTES="$(ez_notes_dir)"
+
+if [ "${1:-}" = "latest" ]; then
+  ls -1t "$NOTES"/context/*.md 2>/dev/null | head -n 1
+  exit 0
+fi
+
+snapshot() {
+  echo "## Machine snapshot"
+  echo
+  echo "- Taken: $(date '+%Y-%m-%d %H:%M %Z')"
+  echo "- Folder: $(ez_project_root)"
+  if git rev-parse --git-dir >/dev/null 2>&1; then
+    echo "- Branch: $(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+    echo "- HEAD: $(git rev-parse --short HEAD 2>/dev/null) $(git log -1 --format=%s 2>/dev/null)"
+    up="$(git rev-parse --abbrev-ref '@{upstream}' 2>/dev/null || true)"
+    if [ -n "$up" ]; then
+      echo "- Upstream: $up (ahead $(git rev-list --count "$up"..HEAD 2>/dev/null), behind $(git rev-list --count HEAD.."$up" 2>/dev/null))"
+    else
+      echo "- Upstream: none set"
+    fi
+    echo
+    echo "### Uncommitted changes"
+    echo
+    echo '```'
+    git status --short 2>/dev/null | head -n 40
+    echo '```'
+    echo
+    echo "### Diff summary against HEAD"
+    echo
+    echo '```'
+    git diff --stat HEAD 2>/dev/null | tail -n 25
+    echo '```'
+    echo
+    echo "### Last 10 commits"
+    echo
+    echo '```'
+    git log --oneline -n 10 2>/dev/null
+    echo '```'
+    echo
+    echo "### Saved stashes"
+    echo
+    echo '```'
+    git stash list 2>/dev/null | head -n 10
+    echo '```'
+  else
+    echo "- Not a git repository"
+  fi
+  echo
+  echo "### Notes status"
+  echo
+  echo '```'
+  "$(cd "$(dirname "$0")" && pwd)/ez-notes" status 2>/dev/null
+  echo '```'
+}
+
+if [ "${1:-}" = "--write" ]; then
+  mkdir -p "$NOTES/context"
+  f="$NOTES/context/$(date '+%Y%m%d-%H%M%S').md"
+  { echo "# Context snapshot"; echo; snapshot; } > "$f"
+  echo "$f"
+else
+  snapshot
+fi

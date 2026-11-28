@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# ez-notes: manage the handoff notes that EZStack roles pass to each other.
+# Usage:
+#   ez-notes init [--gitignore]   create the notes folder in this project
+#   ez-notes status [--brief]     show which steps have a note, and the next step
+#   ez-notes dir                  print the notes folder path
+#   ez-notes file ROLE            print the note file path for a role (idea, plan, ...)
+#   ez-notes set-path PATH        new | add | upgrade | modify | atoz
+#   ez-notes next                 print the next role on the chosen path
+#   ez-notes approve ACTION WORDS append a line to approvals.md (what the owner said yes to)
+set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/ez-lib.sh"
+
+ROLES="start idea founder spec plan brand build review test ship launch canary grow"
+file_for() {
+  case "$1" in
+    start) echo 00-start.md ;;   idea) echo 01-idea.md ;;     founder) echo 02-founder.md ;;
+    spec) echo 03-spec.md ;;     plan) echo 04-plan.md ;;     brand) echo 05-brand.md ;;
+    build) echo 06-build.md ;;   review) echo 07-review.md ;; test) echo 08-test.md ;;
+    ship) echo 09-ship.md ;;     launch) echo 10-launch.md ;; canary) echo 11-canary.md ;;
+    grow) echo 12-grow.md ;;
+    *) return 1 ;;
+  esac
+}
+path_roles() {
+  case "$1" in
+    new|atoz) echo "idea founder spec plan brand build review test ship launch canary grow" ;;
+    add)      echo "idea spec plan build review test ship canary" ;;
+    upgrade)  echo "plan review build test ship canary" ;;
+    modify)   echo "plan build review test ship" ;;
+    *) return 1 ;;
+  esac
+}
+
+NOTES="$(ez_notes_dir)"
+cmd="${1:-status}"
+
+current_path() { [ -f "$NOTES/.path" ] && cat "$NOTES/.path" || echo ""; }
+
+case "$cmd" in
+  init)
+    mkdir -p "$NOTES/context"
+    if [ ! -f "$NOTES/README.md" ]; then
+      cat > "$NOTES/README.md" <<'README'
+# EZStack notes
+
+These files are the handoff between EZStack roles. Each role reads the notes
+before it and writes its own. They are plain Markdown, written for people.
+
+Rules for this folder:
+- Never put passwords, API keys, or customer data in a note.
+- Decide before you commit this folder to a public repository. Notes can hold
+  business plans. Add the folder to .gitignore if the repository is public.
+- approvals.md records what the owner said yes to, in the owner's words.
+README
+    fi
+    if [ "${2:-}" = "--gitignore" ]; then
+      gi="$(ez_project_root)/.gitignore"
+      name="$(ez_config_get notes_dir ezstack-notes)/"
+      if ! grep -qxF "$name" "$gi" 2>/dev/null; then printf '%s\n' "$name" >> "$gi"; echo "added $name to .gitignore"; fi
+    fi
+    echo "notes folder ready: $NOTES"
+    ;;
+  dir) echo "$NOTES" ;;
+  file)
+    [ $# -eq 2 ] || ez_die "usage: ez-notes file ROLE"
+    f="$(file_for "$2")" || ez_die "unknown role: $2"
+    echo "$NOTES/$f"
+    ;;
+  set-path)
+    [ $# -eq 2 ] || ez_die "usage: ez-notes set-path new|add|upgrade|modify|atoz"
+    path_roles "$2" >/dev/null || ez_die "unknown path: $2"
+    mkdir -p "$NOTES"
+    echo "$2" > "$NOTES/.path"
+    echo "path set to $2: $(path_roles "$2")"
+    ;;
+  next)
+    p="$(current_path)"
+    [ -n "$p" ] || { echo "no path chosen yet: run /ez-start"; exit 0; }
+    for r in $(path_roles "$p"); do
+      if [ ! -s "$NOTES/$(file_for "$r")" ]; then echo "/ez-$r"; exit 0; fi
+    done
+    echo "all steps on the $p path have notes: run /ez-grow for the weekly review"
+    ;;
+  status)
+    brief=0; [ "${2:-}" = "--brief" ] && brief=1
+    if [ ! -d "$NOTES" ]; then
+      [ $brief -eq 1 ] || echo "no notes folder yet. Run /ez-start, or: ez-notes init"
+      exit 0
+    fi
+    p="$(current_path)"
+    if [ $brief -eq 1 ]; then
+      done_list=""; for r in $ROLES; do [ -s "$NOTES/$(file_for "$r")" ] && done_list="$done_list $r"; done
+      echo "path=${p:-unset} notes=${done_list:- none} next=$("$0" next)"
+      exit 0
+    fi
+    echo "notes folder: $NOTES"
+    echo "path: ${p:-not chosen yet}"
+    for r in $ROLES; do
+      f="$NOTES/$(file_for "$r")"
+      if [ -s "$f" ]; then st="written"; else st="missing"; fi
+      printf '  %-8s %-14s %s\n' "$r" "$(file_for "$r")" "$st"
+    done
+    echo "next: $("$0" next)"
+    ;;
+  approve)
+    [ $# -eq 3 ] || ez_die "usage: ez-notes approve ACTION OWNER_WORDS"
+    mkdir -p "$NOTES"
+    [ -f "$NOTES/approvals.md" ] || printf '# Approvals\n\nOne line per yes the owner gave. Time, action, owner words.\n\n' > "$NOTES/approvals.md"
+    printf -- '- %s | %s | owner said: "%s"\n' "$(date '+%Y-%m-%d %H:%M %Z')" "$2" "$3" >> "$NOTES/approvals.md"
+    echo "recorded in $NOTES/approvals.md"
+    ;;
+  *) ez_die "unknown command: $cmd (try: init, status, dir, file, set-path, next, approve)" ;;
+esac

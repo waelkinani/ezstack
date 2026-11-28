@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# ez-config: read and write EZStack settings (plain key=value file).
+# Usage: ez-config get KEY | set KEY VALUE | list | path
+set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/ez-lib.sh"
+
+# Keys EZStack knows about. Unknown keys are refused so typos do not hide.
+KNOWN="careful notes_dir"
+
+usage() {
+  cat <<USAGE
+Usage: ez-config get KEY | set KEY VALUE | list | path
+Known keys:
+  careful    on or off. Whether the destructive-command check runs. Default: on
+  notes_dir  Folder name for handoff notes inside a project. Default: ezstack-notes
+EZStack sends nothing over the network and keeps no analytics.
+USAGE
+}
+
+known_key() { for k in $KNOWN; do [ "$k" = "$1" ] && return 0; done; return 1; }
+
+cmd="${1:-}"
+case "$cmd" in
+  get)
+    [ $# -ge 2 ] || { usage; exit 2; }
+    known_key "$2" || ez_die "unknown key: $2"
+    case "$2" in careful) d=on ;; notes_dir) d=ezstack-notes ;; *) d= ;; esac
+    ez_config_get "$2" "$d"
+    ;;
+  set)
+    [ $# -eq 3 ] || { usage; exit 2; }
+    known_key "$2" || ez_die "unknown key: $2"
+    case "$2" in
+      careful) case "$3" in on|off) ;; *) ez_die "careful must be on or off" ;; esac ;;
+      notes_dir) case "$3" in */*|""|.|..) ez_die "notes_dir must be a plain folder name" ;; esac ;;
+    esac
+    mkdir -p "$EZ_HOME"
+    tmp="$(mktemp "$EZ_HOME/config.XXXXXX")"
+    if [ -f "$EZ_CONFIG_FILE" ]; then grep -v -E "^$2=" "$EZ_CONFIG_FILE" > "$tmp" || true; fi
+    printf '%s=%s\n' "$2" "$3" >> "$tmp"
+    mv "$tmp" "$EZ_CONFIG_FILE"
+    printf '%s=%s\n' "$2" "$3"
+    ;;
+  list)
+    for k in $KNOWN; do
+      case "$k" in careful) d=on ;; notes_dir) d=ezstack-notes ;; esac
+      printf '%s=%s\n' "$k" "$(ez_config_get "$k" "$d")"
+    done
+    ;;
+  path) printf '%s\n' "$EZ_CONFIG_FILE" ;;
+  *) usage; exit 2 ;;
+esac

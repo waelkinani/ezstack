@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# ez-freeze: limit file edits to one folder. Used by /ez-freeze and /ez-guard.
+# Usage: ez-freeze on DIR | off | status
+# The Claude Code hook ez-freeze-check reads the state this tool writes.
+set -euo pipefail
+. "$(cd "$(dirname "$0")" && pwd)/ez-lib.sh"
+
+FILE="$EZ_STATE/freeze"
+case "${1:-status}" in
+  on)
+    [ $# -eq 2 ] || ez_die "usage: ez-freeze on DIR"
+    [ -d "$2" ] || ez_die "not a folder: $2"
+    mkdir -p "$EZ_STATE"
+    ( cd "$2" && pwd -P ) > "$FILE"
+    printf 'frozen to %s\n' "$(cat "$FILE")"
+    ;;
+  off)
+    rm -f "$FILE"
+    echo "freeze off"
+    ;;
+  status)
+    if [ -s "$FILE" ]; then printf 'frozen to %s\n' "$(cat "$FILE")"; else echo "freeze off"; fi
+    ;;
+  *) ez_die "usage: ez-freeze on DIR | off | status" ;;
+esac

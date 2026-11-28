@@ -1,0 +1,17 @@
+# Local state and scratch
+.DS_Store
+*.log
+*.ezstack-backup-*
+*.ezstack-tmp
+node_modules/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+
+# Test output
+tests/tmp/
+
+# A project's own handoff notes, if someone runs EZStack inside this repo
+ezstack-notes/

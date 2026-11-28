@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""ez-settings-hook: add or remove EZStack hooks in a Claude Code settings.json.
+
+Usage:
+  ez-settings-hook add EVENT MATCHER COMMAND   register one hook (idempotent)
+  ez-settings-hook remove-all                  remove every hook EZStack added
+  ez-settings-hook list                        show the hooks EZStack added
+
+Our entries are recognized by a command path that contains /ezstack/bin/ez-.
+Nothing else in the file is touched. A timestamped backup is written before any
+change. A file that is not valid JSON is never modified.
+Settings file: $EZ_SETTINGS, else $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json.
+
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+"""
+import json
+import os
+import shutil
+import sys
+import time
+
+MARK = "/ezstack/bin/ez-"
+
+def settings_path():
+    if os.environ.get("EZ_SETTINGS"):
+        return os.environ["EZ_SETTINGS"]
+    base = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+    return os.path.join(base, "settings.json")
+
+def load(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    if not text.strip():
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        sys.exit("ezstack: %s is not valid JSON, so I will not touch it." % path)
+    if not isinstance(data, dict):
+        sys.exit("ezstack: %s has an unexpected shape, so I will not touch it." % path)
+    return data
+
+def save(path, data, had_file):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if had_file:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        shutil.copy2(path, "%s.ezstack-backup-%s" % (path, stamp))
+    tmp = path + ".ezstack-tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+def ours(entry):
+    return any(MARK in (h.get("command") or "") for h in entry.get("hooks", []))
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    action = sys.argv[1]
+    path = settings_path()
+    had = os.path.exists(path)
+    data = load(path)
+    hooks = data.setdefault("hooks", {}) if action == "add" else data.get("hooks", {})
+
+    if action == "add":
+        if len(sys.argv) != 5:
+            sys.exit("usage: ez-settings-hook add EVENT MATCHER COMMAND")
+        event, matcher, command = sys.argv[2:5]
+        if MARK not in command:
+            sys.exit("ezstack: refusing to add a hook whose command is not an EZStack tool.")
+        bucket = hooks.setdefault(event, [])
+        for entry in bucket:
+            if entry.get("matcher", "") == matcher and any(h.get("command") == command for h in entry.get("hooks", [])):
+                print("already registered: %s %s" % (event, matcher or "(all)"))
+                return
+        entry = {"hooks": [{"type": "command", "command": command}]}
+        if matcher:
+            entry["matcher"] = matcher
+        bucket.append(entry)
+        save(path, data, had)
+        print("registered: %s %s" % (event, matcher or "(all)"))
+    elif action == "remove-all":
+        removed = 0
+        for event in list(hooks.keys()):
+            kept = [e for e in hooks[event] if not ours(e)]
+            removed += len(hooks[event]) - len(kept)
+            if kept:
+                hooks[event] = kept
+            else:
+                del hooks[event]
+        if removed:
+            if not hooks:
+                data.pop("hooks", None)
+            save(path, data, had)
+        print("removed %d EZStack hook entries" % removed)
+    elif action == "list":
+        count = 0
+        for event, bucket in hooks.items():
+            for e in bucket:
+                if ours(e):
+                    count += 1
+                    print("%s  matcher=%s  %s" % (event, e.get("matcher", "(all)"), e["hooks"][0].get("command")))
+        if not count:
+            print("no EZStack hooks registered")
+    else:
+        sys.exit(__doc__)
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""ez-careful-check: Claude Code PreToolUse hook for the Bash tool.
+
+Reads the hook JSON on stdin. If the command looks destructive or looks like it
+publishes, sends, or spends, it answers with a permission decision:
+  deny  for a short list of catastrophic shapes (never allowed)
+  ask   for everything else risky (the owner sees a prompt and decides)
+Anything else passes silently. The hook fails open: bad input or an internal
+error lets the command through, because a broken guard must not lock a user out.
+This is accident prevention. It is not a sandbox and can be bypassed by
+determined obfuscation.
+
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+"""
+import json
+import os
+import re
+import shlex
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+EZ_HOME = os.environ.get("EZSTACK_HOME", os.path.join(HOME, ".ezstack"))
+STATE = os.path.join(EZ_HOME, "state")
+CONFIG = os.path.join(EZ_HOME, "config")
+
+SCRATCH = {
+    "node_modules", "dist", "build", ".next", ".nuxt", ".cache", ".turbo",
+    "__pycache__", ".pytest_cache", "coverage", ".parcel-cache", "tmp", ".tmp",
+}
+SYSTEM_DIRS = {
+    "/", "/etc", "/usr", "/var", "/bin", "/sbin", "/lib", "/lib64", "/boot",
+    "/System", "/Users", "/home", "/opt", "/root", "/dev", "/proc", "/sys",
+}
+
+# (rule id, compiled regex on one command segment, decision, reason)
+# Segments are already split on && || ; | and newlines.
+def R(rid, pattern, decision, reason):
+    return (rid, re.compile(pattern, re.IGNORECASE), decision, reason)
+
+RULES = [
+    R("git-force-main", r"\bgit\s+push\b.*(--force\b|\s-f\b|\s\+\S+).*\b(main|master)\b|\bgit\s+push\b.*\b(main|master)\b.*(--force\b|\s-f\b)",
+      "deny", "Force-pushing to main or master is blocked."),
+    R("disk-write", r"\bdd\b.*\bof=/dev/|\bmkfs(\.\w+)?\b|>\s*/dev/(sd|nvme|disk)", "deny",
+      "Writing straight to a disk device is blocked."),
+    R("fork-bomb", r":\(\)\s*\{\s*:\s*\|\s*:", "deny", "Fork bomb pattern is blocked."),
+    R("chmod-root", r"\b(chmod|chown)\s+-R\b.*\s/(\s|$)", "deny", "Recursive permission change on / is blocked."),
+
+    R("git-force", r"\bgit\s+push\b.*(--force\b|--force-with-lease\b|\s-f\b|\s\+\S+)", "ask",
+      "Force-push can overwrite other people's work."),
+    R("git-remote-delete", r"\bgit\s+push\b.*(--delete\b|\s:\S+)", "ask", "This deletes a remote branch or tag."),
+    R("git-reset-hard", r"\bgit\s+reset\s+--hard\b", "ask", "reset --hard throws away uncommitted work."),
+    R("git-clean", r"\bgit\s+clean\b.*-\w*f", "ask", "git clean -f deletes untracked files for good."),
+    R("git-discard", r"\bgit\s+(checkout\s+(-f\b|--\s)|restore\s+(?!--staged)\S)", "ask",
+      "This discards local changes to files."),
+    R("git-branch-D", r"\bgit\s+branch\b.*\s-D\b", "ask", "branch -D deletes a branch even if unmerged."),
+    R("git-stash-drop", r"\bgit\s+stash\s+(drop|clear)\b", "ask", "This deletes saved stashes."),
+    R("git-history", r"\bgit\s+(filter-branch|filter-repo)\b|\bbfg\b|\bgit\s+reflog\s+expire\b", "ask",
+      "This rewrites or erases git history."),
+    R("sql-drop", r"\b(drop\s+(table|database|schema)|truncate\s+table|truncate\s+\w+)\b", "ask",
+      "This SQL removes data permanently."),
+    R("sql-delete-all", r"\bdelete\s+from\s+\w+\s*(;|$|\")", "ask", "DELETE FROM with no WHERE removes every row."),
+    R("db-reset", r"\b(prisma\s+migrate\s+reset|prisma\s+db\s+push\s+--force-reset|dropdb|rails\s+db:(drop|reset)|flushall|flushdb)\b",
+      "ask", "This resets or drops a database."),
+    R("infra-destroy", r"\b(terraform|tofu)\s+destroy\b|\bpulumi\s+destroy\b", "ask", "This destroys cloud infrastructure."),
+    R("cloud-delete", r"\b(aws|gcloud|az)\b.*\b(delete|terminate|remove|rm)\b(?!.*--dry-run)", "ask",
+      "This deletes cloud resources."),
+    R("kube-delete", r"\bkubectl\s+delete\b|\bdocker\s+(rm\s+-f|system\s+prune|volume\s+(rm|prune))\b", "ask",
+      "This deletes containers, volumes, or cluster objects."),
+
+    R("publish-npm", r"\b(npm|pnpm|yarn|bun)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bgem\s+push\b", "ask",
+      "Publishing a package is public and hard to take back."),
+    R("deploy-prod", r"\b(vercel|netlify|fly|flyctl|wrangler|firebase|railway|render)\b.*(--prod\b|\bprod(uction)?\b|\bdeploy\b|\bpublish\b)", "ask",
+      "This deploys or publishes live."),
+    R("git-push", r"\bgit\s+push\b", "ask", "Pushing sends commits to a remote others can see."),
+    R("gh-write", r"\bgh\s+(pr\s+(create|merge|close|comment|review)|issue\s+(create|close|comment)|release\s+create|repo\s+(create|delete|edit)|api\s+.*(-X|--method)\s*(POST|PUT|PATCH|DELETE))\b",
+      "ask", "This posts to or changes something on GitHub."),
+    R("send-mail", r"\b(sendmail|mailx?|mutt|msmtp|swaks)\b", "ask", "This sends email."),
+    R("http-write", r"\bcurl\b.*(-X\s*(POST|PUT|PATCH|DELETE)|--request\s*(POST|PUT|PATCH|DELETE)|\s-d\s|--data|--json|\s-F\s)", "ask",
+      "This sends data to a server."),
+    R("pipe-to-shell", r"\b(curl|wget)\b.*\|\s*(sudo\s+)?(ba|z)?sh\b", "ask", "Running a downloaded script unseen is risky."),
+    R("show-secrets", r"\b(printenv|env)\s*($|\|)|\b(cat|less|more|head|tail|bat)\s+\S*\.env(?!\.(example|sample|template)\b)(\.\w+)?\b", "ask",
+      "This may print secrets into the chat. Use .env.example for names instead."),
+]
+
+def load_config(key, default):
+    try:
+        with open(CONFIG, encoding="utf-8") as fh:
+            val = default
+            for line in fh:
+                if line.startswith(key + "="):
+                    val = line.rstrip("\n").split("=", 1)[1]
+            return val
+    except OSError:
+        return default
+
+def emit(decision, reason, rule_id):
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(os.path.join(STATE, "careful.log"), "a", encoding="utf-8") as fh:
+            # Log the rule and time only. Never the command text, which may hold secrets.
+            fh.write("%s %s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), decision, rule_id))
+    except OSError:
+        pass
+    out = {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": "EZStack careful (%s): %s" % (rule_id, reason),
+    }}
+    sys.stdout.write(json.dumps(out))
+    sys.exit(0)
+
+SPLIT = re.compile(r"&&|\|\||;|\n")
+PIPE = re.compile(r"(?<!\|)\|(?!\|)")
+
+def split_segments(cmd):
+    """Split a command line into rough segments. Pipes stay inside a segment so
+    rules like curl-pipe-to-shell can see both sides."""
+    return [s.strip() for s in SPLIT.split(cmd) if s.strip()]
+
+def unwrap(tokens):
+    """Strip sudo, env assignments, command, xargs, nice, time. Return the rest."""
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t in ("sudo", "command", "nohup", "nice", "time", "xargs", "exec", "doas"):
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                i += 1
+        elif re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+            i += 1
+        elif t == "env":
+            i += 1
+        else:
+            break
+    return tokens[i:]
+
+def inner_strings(tokens):
+    """If the segment is bash -c 'string' (or sh, zsh), return the string."""
+    if tokens and os.path.basename(tokens[0]) in ("bash", "sh", "zsh", "dash"):
+        for j, t in enumerate(tokens):
+            if t in ("-c", "-lc", "-ic") and j + 1 < len(tokens):
+                return tokens[j + 1]
+    return None
+
+def resolve(path):
+    p = path.strip("'\"")
+    if p in ("~", "$HOME", "${HOME}"):
+        return HOME
+    if p.startswith("~/"):
+        p = HOME + p[1:]
+    p = p.replace("$HOME", HOME).replace("${HOME}", HOME)
+    return os.path.normpath(p) if p else p
+
+def check_rm(tokens):
+    """Return (decision, reason, id) for an rm segment, or None."""
+    flags = [t for t in tokens[1:] if t.startswith("-")]
+    targets = [t for t in tokens[1:] if not t.startswith("-")]
+    recursive = any(("r" in f.lower() and not f.startswith("--")) or f == "--recursive" for f in flags)
+    if not targets:
+        return None
+    for t in targets:
+        raw = t.strip("'\"")
+        resolved = resolve(raw)
+        if raw in ("/*", "~/*", "$HOME/*", "${HOME}/*") or resolved in SYSTEM_DIRS or resolved == HOME:
+            return ("deny", "Deleting the root, a system folder, or the home folder is blocked.", "rm-catastrophic")
+    if not recursive:
+        return None
+    if all(os.path.basename(resolve(t).rstrip("/")) in SCRATCH for t in targets):
+        return None
+    return ("ask", "Recursive delete. Check the paths before you say yes.", "rm-recursive")
+
+def check_segment(seg, depth=0):
+    try:
+        tokens = shlex.split(seg, posix=True)
+    except ValueError:
+        tokens = seg.split()
+    # Pipes: also examine each side of the pipe for rm and wrappers.
+    pieces = [seg] + [p for p in PIPE.split(seg) if p.strip() and p.strip() != seg]
+    for piece in pieces:
+        try:
+            toks = shlex.split(piece, posix=True)
+        except ValueError:
+            toks = piece.split()
+        toks = unwrap(toks)
+        inner = inner_strings(toks)
+        if inner is not None and depth < 3:
+            res = check_command(inner, depth + 1)
+            if res:
+                return res
+        if toks and os.path.basename(toks[0]) == "rm":
+            res = check_rm(toks)
+            if res:
+                return res
+        if toks and os.path.basename(toks[0]) in ("shred", "unlink"):
+            return ("ask", "This permanently destroys a file.", "file-destroy")
+        if toks and os.path.basename(toks[0]) == "find" and ("-delete" in toks or "-exec" in toks and "rm" in toks):
+            return ("ask", "find with delete removes many files at once.", "find-delete")
+    flat = " ".join(tokens) if tokens else seg
+    first_ask = None
+    for rid, rx, decision, reason in RULES:
+        if rx.search(seg) or rx.search(flat):
+            if decision == "deny":
+                return ("deny", reason, rid)
+            if first_ask is None:
+                first_ask = ("ask", reason, rid)
+    return first_ask
+
+def check_command(cmd, depth=0):
+    worst = None
+    for seg in split_segments(cmd):
+        res = check_segment(seg, depth)
+        if res:
+            if res[0] == "deny":
+                return res
+            worst = worst or res
+    return worst
+
+def main():
+    try:
+        if load_config("careful", "on") == "off":
+            return
+        data = json.load(sys.stdin)
+        if data.get("tool_name") not in ("Bash", "PowerShell"):
+            return
+        cmd = (data.get("tool_input") or {}).get("command") or ""
+        if not cmd.strip():
+            return
+        res = check_command(cmd)
+    except Exception:
+        return  # fail open
+    if res:
+        emit(res[0], res[1], res[2])
+
+if __name__ == "__main__":
+    main()

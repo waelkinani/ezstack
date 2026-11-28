@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# ez-detect: look at a project and print what it is and how to test, build, and run it.
+# Output is KEY=VALUE lines so an agent can read it. Read only, runs nothing.
+set -uo pipefail
+root="${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
+cd "$root" || exit 1
+out() { printf '%s=%s\n' "$1" "$2"; }
+has() { [ -e "$1" ]; }
+
+out root "$root"
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  out git yes
+  out git_branch "$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  out git_remote "$(git remote get-url origin 2>/dev/null | sed -E 's#(https?://)[^/@]*@#\1#' || true)"
+  base="$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
+  [ -n "$base" ] || { git show-ref --verify --quiet refs/heads/main && base=main || { git show-ref --verify --quiet refs/heads/master && base=master; }; }
+  out git_base "${base:-unknown}"
+  out git_dirty "$(git status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+else
+  out git no
+fi
+
+langs=""
+if has package.json; then
+  langs="$langs node"
+  pm=npm; has pnpm-lock.yaml && pm=pnpm; has yarn.lock && pm=yarn; { has bun.lockb || has bun.lock; } && pm=bun
+  out package_manager "$pm"
+  python3 - "$pm" << 'PY'
+import json, sys
+pm = sys.argv[1]
+try:
+    pkg = json.load(open("package.json"))
+except Exception:
+    sys.exit(0)
+scripts = pkg.get("scripts", {})
+run = {"npm": "npm run", "pnpm": "pnpm", "yarn": "yarn", "bun": "bun run"}[pm]
+for key in ("test", "lint", "typecheck", "build", "dev", "start"):
+    if key in scripts:
+        cmd = "npm test" if (pm == "npm" and key == "test") else "%s %s" % (run, key)
+        print("cmd_%s=%s" % (key, cmd))
+deps = {}
+deps.update(pkg.get("dependencies", {})); deps.update(pkg.get("devDependencies", {}))
+hints = [n for n in ("next", "react", "vue", "svelte", "astro", "vite", "express", "fastify", "hono",
+                     "playwright", "vitest", "jest", "tailwindcss", "prisma", "drizzle-orm", "stripe", "expo", "react-native") if n in deps]
+if hints:
+    print("node_hints=" + ",".join(hints))
+PY
+fi
+if has pyproject.toml || has requirements.txt || has setup.py || has Pipfile; then
+  langs="$langs python"
+  has pytest.ini || grep -qs pytest pyproject.toml requirements*.txt 2>/dev/null && out cmd_test "python3 -m pytest"
+  grep -qs ruff pyproject.toml 2>/dev/null && out cmd_lint "ruff check ."
+  for h in django flask fastapi; do grep -qsi "$h" pyproject.toml requirements*.txt 2>/dev/null && out python_hint "$h"; done
+fi
+has go.mod && { langs="$langs go"; out cmd_test "go test ./..."; out cmd_build "go build ./..."; }
+has Cargo.toml && { langs="$langs rust"; out cmd_test "cargo test"; out cmd_build "cargo build"; }
+has Gemfile && langs="$langs ruby"
+if has Makefile; then
+  for t in test lint build; do grep -qE "^$t:" Makefile && out make_$t "make $t"; done
+fi
+out languages "${langs# }"
+
+deploy=""
+{ has vercel.json || has .vercel; } && deploy="$deploy vercel"
+has netlify.toml && deploy="$deploy netlify"
+has fly.toml && deploy="$deploy fly"
+has wrangler.toml && deploy="$deploy cloudflare"
+has Dockerfile && deploy="$deploy docker"
+has render.yaml && deploy="$deploy render"
+out deploy_hints "${deploy# }"
+has .github/workflows && out ci github-actions
+has .gitlab-ci.yml && out ci gitlab-ci
+if has .env.example || has .env.sample; then out env_template yes; else out env_template no; fi
+if git ls-files --error-unmatch .env >/dev/null 2>&1; then out env_file_tracked "YES, a .env file is committed. Treat as a blocker."; fi
+has ezstack-notes && out ezstack_notes yes
+exit 0

@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""ez-probe: a small, honest health check for a URL or an API endpoint.
+
+Usage:
+  ez-probe URL [--expect 200] [--repeat 3] [--interval 5] [--timeout 10]
+               [--header "Name: value"]... [--site-checks] [--allow-write --method POST --data BODY]
+
+For each request it reports status, time, final URL after redirects, size, and
+for https the days left on the certificate. For a page it also lists which
+common security headers are present. --site-checks adds robots.txt, sitemap.xml,
+a made-up path that should return 404, and the http to https redirect.
+Only GET and HEAD are allowed unless you pass --allow-write, because other methods
+change data on the server. Exit code 1 when an expectation fails.
+
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+"""
+import argparse
+import datetime
+import socket
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+SEC_HEADERS = ["strict-transport-security", "content-security-policy", "x-content-type-options",
+               "referrer-policy", "permissions-policy"]
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+def cert_days(host, port, timeout):
+    try:
+        ctx = ssl.create_default_context()
+        with socket.create_connection((host, port), timeout=timeout) as s:
+            with ctx.wrap_socket(s, server_hostname=host) as t:
+                exp = ssl.cert_time_to_seconds(t.getpeercert()["notAfter"])
+        return int((exp - time.time()) / 86400)
+    except Exception as e:
+        return "error: %s" % type(e).__name__
+
+def fetch(url, method, headers, data, timeout, follow=True):
+    req = urllib.request.Request(url, method=method, headers=headers, data=data.encode() if data else None)
+    opener = urllib.request.build_opener() if follow else urllib.request.build_opener(NoRedirect)
+    start = time.time()
+    try:
+        resp = opener.open(req, timeout=timeout)
+        body = resp.read(2_000_000) if method != "HEAD" else b""
+        return resp.status, (time.time() - start) * 1000, resp.geturl(), len(body), resp.headers
+    except urllib.error.HTTPError as e:
+        return e.code, (time.time() - start) * 1000, e.geturl(), 0, e.headers
+    except Exception as e:
+        return None, (time.time() - start) * 1000, url, 0, {"error": "%s: %s" % (type(e).__name__, e)}
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("url")
+    ap.add_argument("--expect", type=int, default=200)
+    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--interval", type=float, default=5)
+    ap.add_argument("--timeout", type=float, default=10)
+    ap.add_argument("--header", action="append", default=[])
+    ap.add_argument("--method", default="GET")
+    ap.add_argument("--data", default=None)
+    ap.add_argument("--allow-write", action="store_true")
+    ap.add_argument("--site-checks", action="store_true")
+    a = ap.parse_args()
+
+    method = a.method.upper()
+    if method not in ("GET", "HEAD") and not a.allow_write:
+        sys.exit("ezstack: %s changes data on the server. Re-run with --allow-write only if the owner said yes." % method)
+    headers = {"User-Agent": "ezstack-probe/1"}
+    for h in a.header:
+        k, _, v = h.partition(":")
+        headers[k.strip()] = v.strip()
+    u = urllib.parse.urlparse(a.url)
+    if u.scheme not in ("http", "https"):
+        sys.exit("ezstack: URL must start with http:// or https://")
+
+    failures = 0
+    times = []
+    last_headers = {}
+    for i in range(a.repeat):
+        status, ms, final, size, hdrs = fetch(a.url, method, headers, a.data, a.timeout)
+        ok = status == a.expect
+        failures += 0 if ok else 1
+        times.append(ms)
+        last_headers = hdrs
+        err = hdrs.get("error") if hasattr(hdrs, "get") and status is None else ""
+        print("[%d/%d] %s status=%s time=%.0fms size=%d final=%s %s" %
+              (i + 1, a.repeat, "PASS" if ok else "FAIL", status, ms, size, final, err or ""))
+        if i + 1 < a.repeat:
+            time.sleep(a.interval)
+    if a.repeat > 1:
+        print("time ms: min %.0f avg %.0f max %.0f; failures %d of %d" %
+              (min(times), sum(times) / len(times), max(times), failures, a.repeat))
+
+    if u.scheme == "https":
+        days = cert_days(u.hostname, u.port or 443, a.timeout)
+        print("certificate days left: %s" % days)
+        if isinstance(days, int) and days < 14:
+            print("WARN: certificate expires soon")
+            failures += 1
+    if method == "GET" and last_headers and hasattr(last_headers, "get") and "error" not in last_headers:
+        low = {k.lower(): v for k, v in last_headers.items()}
+        present = [h for h in SEC_HEADERS if h in low]
+        missing = [h for h in SEC_HEADERS if h not in low]
+        print("security headers present: %s" % (", ".join(present) or "none"))
+        if missing:
+            print("security headers missing: %s" % ", ".join(missing))
+        if "server" in low:
+            print("server header: %s" % low["server"])
+
+    if a.site_checks:
+        base = "%s://%s" % (u.scheme, u.netloc)
+        # (label, url, wanted status, counts as a failure when wrong)
+        checks = [("robots.txt", base + "/robots.txt", 200, False), ("sitemap.xml", base + "/sitemap.xml", 200, False),
+                  ("missing page returns 404", base + "/ezstack-" + uuid.uuid4().hex[:10], 404, True)]
+        for label, url, want, strict in checks:
+            st, ms, _, _, _ = fetch(url, "GET", headers, None, a.timeout)
+            good = st == want
+            if strict and not good:
+                failures += 1
+            print("site check %-26s %s (got %s, wanted %s)" % (label, "PASS" if good else ("FAIL" if strict else "WARN"), st, want))
+        if u.scheme == "https":
+            st, _, _, _, hd = fetch("http://" + u.netloc + "/", "GET", headers, None, a.timeout, follow=False)
+            loc = hd.get("Location", "") if hasattr(hd, "get") else ""
+            good = st in (301, 302, 307, 308) and loc.startswith("https://")
+            failures += 0 if good else 1
+            print("site check %-26s %s (got %s %s)" % ("http redirects to https", "PASS" if good else "FAIL", st, loc))
+    sys.exit(1 if failures else 0)
+
+if __name__ == "__main__":
+    main()

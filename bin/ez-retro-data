@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""ez-retro-data: numbers for a weekly review, taken from git history.
+
+Usage: ez-retro-data [--days N] [--base BRANCH]
+Prints commit counts, active days, lines changed, hot files, the mix of commit
+types (by message prefix or keyword), how often code changes come with test
+changes, and the longest quiet gap. Read only. Author emails are never printed.
+
+EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+"""
+import argparse
+import collections
+import datetime
+import re
+import subprocess
+import sys
+
+def git(*args):
+    try:
+        return subprocess.run(["git"] + list(args), capture_output=True, text=True, check=True).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        sys.exit("ezstack: this needs to run inside a git repository.")
+
+TEST_RX = re.compile(r"(^|/)(tests?|__tests__|spec|e2e)(/|$)|(\.|_)(test|spec)\.\w+$", re.I)
+DOC_RX = re.compile(r"\.(md|mdx|txt|rst)$|(^|/)docs?/", re.I)
+
+def kind(msg):
+    m = msg.lower()
+    for word, label in (("revert", "revert"), ("fix", "fix"), ("feat", "feature"), ("add", "feature"),
+                        ("doc", "docs"), ("test", "test"), ("refactor", "refactor"), ("chore", "chore"),
+                        ("style", "style"), ("update", "update")):
+        if m.startswith(word) or ("(" in m[:12] and word in m[:12]):
+            return label
+    return "other"
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=7)
+    ap.add_argument("--base", default=None)
+    a = ap.parse_args()
+    since = (datetime.datetime.now() - datetime.timedelta(days=a.days)).strftime("%Y-%m-%d %H:%M")
+    rng = ["--since", since]
+    if a.base:
+        rng = ["%s..HEAD" % a.base]
+    raw = git("log", *rng, "--no-merges", "--date=iso-strict", "--format=@@%H|%an|%ad|%s", "--numstat")
+    commits = []
+    cur = None
+    for line in raw.splitlines():
+        if line.startswith("@@"):
+            h, an, ad, subj = line[2:].split("|", 3)
+            cur = {"hash": h[:8], "author": an, "date": datetime.datetime.fromisoformat(ad), "subject": subj, "files": []}
+            commits.append(cur)
+        elif line.strip() and cur is not None:
+            parts = line.split("\t")
+            if len(parts) == 3:
+                ins = int(parts[0]) if parts[0].isdigit() else 0
+                dele = int(parts[1]) if parts[1].isdigit() else 0
+                cur["files"].append((parts[2], ins, dele))
+    if not commits:
+        print("No commits in this window. Nothing to review yet.")
+        return
+    total_ins = sum(i for c in commits for _, i, _ in c["files"])
+    total_del = sum(d for c in commits for _, _, d in c["files"])
+    days = collections.Counter(c["date"].date() for c in commits)
+    authors = collections.Counter(c["author"] for c in commits)
+    kinds = collections.Counter(kind(c["subject"]) for c in commits)
+    churn = collections.Counter()
+    for c in commits:
+        for f, i, d in c["files"]:
+            churn[f] += i + d
+    code_commits = [c for c in commits if any(not TEST_RX.search(f) and not DOC_RX.search(f) for f, _, _ in c["files"])]
+    with_tests = [c for c in code_commits if any(TEST_RX.search(f) for f, _, _ in c["files"])]
+    dates = sorted(c["date"] for c in commits)
+    gap = max(((b - a_).total_seconds() / 3600 for a_, b in zip(dates, dates[1:])), default=0)
+    big = sorted(commits, key=lambda c: -sum(i + d for _, i, d in c["files"]))[:3]
+
+    print("Window: last %d days (since %s)" % (a.days, since))
+    print("Commits: %d by %d author(s)" % (len(commits), len(authors)))
+    print("Active days: %d of %d" % (len(days), a.days))
+    print("Lines: +%d / -%d (net %+d)" % (total_ins, total_del, total_ins - total_del))
+    print("Files touched: %d" % len(churn))
+    print("Commit mix: " + ", ".join("%s %d" % (k, v) for k, v in kinds.most_common()))
+    fixes = kinds.get("fix", 0) + kinds.get("revert", 0)
+    print("Fix and revert share: %d%%" % round(100 * fixes / len(commits)))
+    if code_commits:
+        print("Code commits that also changed tests: %d of %d (%d%%)" %
+              (len(with_tests), len(code_commits), round(100 * len(with_tests) / len(code_commits))))
+    print("Longest quiet gap: %.1f hours" % gap)
+    print("Commits per day:")
+    for d in sorted(days):
+        print("  %s %s %d" % (d, d.strftime("%a"), days[d]))
+    print("Hot files (most lines changed):")
+    for f, n in churn.most_common(8):
+        print("  %6d  %s" % (n, f))
+    print("Biggest commits:")
+    for c in big:
+        print("  %s %s (%d lines)" % (c["hash"], c["subject"][:70], sum(i + d for _, i, d in c["files"])))
+
+if __name__ == "__main__":
+    main()
