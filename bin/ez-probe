@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-"""ez-probe: a small, honest health check for a URL or an API endpoint.
+#!/usr/bin/env bash
+''''exec bash "$(dirname "$0")/ez-python" "$0" "$@" # '''
+# Line 2 hands this file to a real Python 3 (see ez-python). Bash runs it, Python skips it.
+__doc__ = """ez-probe: a small, honest health check for a URL or an API endpoint.
 
 Usage:
   ez-probe URL [--expect 200] [--repeat 3] [--interval 5] [--timeout 10]

@@ -1,0 +1,10 @@
+# Shell scripts must keep Unix line endings, even when cloned on Windows,
+# or Git Bash fails with "$'\r': command not found".
+setup     text eol=lf
+install.sh text eol=lf
+bin/*     text eol=lf
+tests/*   text eol=lf
+scripts/* text eol=lf
+# Windows files keep Windows line endings.
+*.cmd     text eol=crlf
+*.ps1     text eol=crlf

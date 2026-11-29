@@ -19,6 +19,6 @@ Steps
 Good to know
   * This path does not turn on the always-on safety guards. /ez-careful, /ez-freeze and /ez-guard still work when you call them.
     To get the always-on guards too, use the setup route in the README (ask Claude in the Code tab to run it).
-  * The helper tools need bash and python3 on your computer. If they are missing, the skills fall back to asking you questions and writing notes by hand.
+  * The helper tools need bash and Python 3 on your computer. If they are missing, the skills fall back to asking you questions and writing notes by hand.
   * If you already have a folder with the same name as one of ours, do not overwrite it blindly. Rename yours first.
   * To remove EZStack, delete the ez-* folders and the ezstack folder from .claude/skills. Your notes in each project's ezstack-notes folder stay.

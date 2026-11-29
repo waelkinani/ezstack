@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-"""ez-settings-hook: add or remove EZStack hooks in a Claude Code settings.json.
+#!/usr/bin/env bash
+''''exec bash "$(dirname "$0")/ez-python" "$0" "$@" # '''
+# Line 2 hands this file to a real Python 3 (see ez-python). Bash runs it, Python skips it.
+__doc__ = """ez-settings-hook: add or remove EZStack hooks in a Claude Code settings.json.
 
 Usage:
   ez-settings-hook add EVENT MATCHER COMMAND   register one hook (idempotent)
@@ -9,6 +11,8 @@ Usage:
 Our entries are recognized by a command path that contains /ezstack/bin/ez-.
 Nothing else in the file is touched. A timestamped backup is written before any
 change. A file that is not valid JSON is never modified.
+With EZ_HOOK_SHELL=bash in the environment, new entries get "shell": "bash"
+(setup does this on Windows, where Claude Code runs hooks through Git Bash).
 Settings file: $EZ_SETTINGS, else $CLAUDE_CONFIG_DIR/settings.json, else ~/.claude/settings.json.
 
 EZStack by EZBiz, a product line of EZTeck. MIT licensed.
@@ -76,7 +80,11 @@ def main():
             if entry.get("matcher", "") == matcher and any(h.get("command") == command for h in entry.get("hooks", [])):
                 print("already registered: %s %s" % (event, matcher or "(all)"))
                 return
-        entry = {"hooks": [{"type": "command", "command": command}]}
+        handler = {"type": "command", "command": command}
+        # On Windows, setup sets EZ_HOOK_SHELL=bash so Claude Code runs the hook in Git Bash.
+        if os.environ.get("EZ_HOOK_SHELL") in ("bash", "powershell"):
+            handler["shell"] = os.environ["EZ_HOOK_SHELL"]
+        entry = {"hooks": [handler]}
         if matcher:
             entry["matcher"] = matcher
         bucket.append(entry)

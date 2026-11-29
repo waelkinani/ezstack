@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-"""ez-retro-data: numbers for a weekly review, taken from git history.
+#!/usr/bin/env bash
+''''exec bash "$(dirname "$0")/ez-python" "$0" "$@" # '''
+# Line 2 hands this file to a real Python 3 (see ez-python). Bash runs it, Python skips it.
+__doc__ = """ez-retro-data: numbers for a weekly review, taken from git history.
 
 Usage: ez-retro-data [--days N] [--base BRANCH]
 Prints commit counts, active days, lines changed, hot files, the mix of commit

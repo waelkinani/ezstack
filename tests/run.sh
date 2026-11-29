@@ -256,6 +256,69 @@ fresh_home z3
 cp -R "$ROOT" "$TMP/repo-copy" && chmod -x "$TMP/repo-copy/bin/"* && rm -rf "$TMP/repo-copy/.git"
 "$TMP/repo-copy/setup" --no-hooks > "$TMP/setup-z3.out" 2>&1 || bash "$TMP/repo-copy/setup" --no-hooks > "$TMP/setup-z3.out" 2>&1
 check "setup restores the executable bit" test -x "$BIN/ez-notes"
+
+echo "== Windows: Microsoft Store python stub =="
+# A fake PATH: real system tools, but python3 is a stub in a WindowsApps folder that
+# fails like the Store shortcut does. No other Python is visible.
+REALPY="$(command -v python3)"
+SYS="$TMP/sysbin"; mkdir -p "$SYS" "$TMP/WindowsApps" "$TMP/realpy" "$TMP/pylaunch"
+for t in bash sh env cat dirname basename sed grep cp rm mkdir chmod ln wc tr awk uname printf mktemp git ls head tail sort cut date touch mv readlink; do
+  p="$(command -v "$t" 2>/dev/null)" && ln -sf "$p" "$SYS/$t"
+done
+cat > "$TMP/WindowsApps/python3" << 'STUB'
+#!/bin/sh
+echo "Python was not found; run without arguments to install from the Microsoft Store, or disable this shortcut from Settings > Apps > Advanced app settings > App execution aliases." >&2
+exit 9009
+STUB
+chmod +x "$TMP/WindowsApps/python3"
+STUBPATH="$TMP/WindowsApps:$SYS"
+fresh_home stub
+out="$(PATH="$STUBPATH" "$ROOT/bin/ez-python" --store-stub)"
+[ "$out" = "python3" ] && ok "ez-python spots the Store stub" || bad "store-stub said: $out"
+expect_fail "ez-python --find rejects the stub" env PATH="$STUBPATH" "$ROOT/bin/ez-python" --find
+PATH="$STUBPATH" "$ROOT/setup" > "$TMP/setup-stub.out" 2>&1; rc=$?
+[ "$rc" = "3" ] && ok "setup with only the stub exits 3" || bad "setup with stub exit $rc"
+check "stub: skills still installed" test -f "$S/ez-plan/SKILL.md"
+check "stub: tools still installed" test -x "$BIN/ez-notes"
+check "stub: no hooks written" bash -c "! grep -qs ezstack '$SET'"
+check "stub: setup explains the Store shortcut" grep -q "Microsoft Store shortcut" "$TMP/setup-stub.out"
+check "stub: setup says how to install Python" grep -q "python.org" "$TMP/setup-stub.out"
+PATH="$STUBPATH" "$BIN/ez-doctor" > "$TMP/doctor-stub.out" 2>&1
+check "doctor warns about the stub" grep -q "^warn.*Microsoft Store shortcut" "$TMP/doctor-stub.out"
+check "doctor does not call the stub ok" bash -c "! grep -q '^ok.*python' '$TMP/doctor-stub.out'"
+check "doctor warns hooks are off" grep -qE "^warn.*(hooks|settings.json)" "$TMP/doctor-stub.out"
+
+echo "== Windows: real python under another name =="
+ln -sf "$REALPY" "$TMP/realpy/python"
+PATH="$TMP/WindowsApps:$TMP/realpy:$SYS" "$ROOT/setup" > "$TMP/setup-realpy.out" 2>&1; rc=$?
+[ "$rc" = "0" ] && ok "setup finds 'python' past the stub" || bad "setup realpy exit $rc"
+check "setup saves the working python" grep -q "realpy/python" "$CORE/python-path"
+cnt=$(PATH="$TMP/WindowsApps:$TMP/realpy:$SYS" "$BIN/ez-settings-hook" list | grep -c ezstack/bin)
+[ "$cnt" = "3" ] && ok "hooks registered with python, not python3" || bad "hooks: $cnt"
+# Hooks run with the stub first on PATH and still work, thanks to the saved choice.
+d="$(hook_json 'git push --force origin main' | PATH="$TMP/WindowsApps:$SYS" "$BIN/ez-careful-check" | "$REALPY" -c 'import json,sys
+t=sys.stdin.read().strip(); print(json.loads(t)["hookSpecificOutput"]["permissionDecision"] if t else "pass")')"
+[ "$d" = "ask" ] || [ "$d" = "deny" ] && ok "careful hook runs past the stub ($d)" || bad "careful hook under stub: $d"
+PATH="$TMP/WindowsApps:$TMP/realpy:$SYS" "$BIN/ez-doctor" > "$TMP/doctor-realpy.out" 2>&1
+check "doctor: python works" grep -q "^ok    python works" "$TMP/doctor-realpy.out"
+check "doctor: hooks ok (3)" grep -q "^ok    always-on hooks registered (3)" "$TMP/doctor-realpy.out"
+
+echo "== Windows: py launcher only =="
+fresh_home pylaunch
+printf '#!/bin/sh\n[ "$1" = "-3" ] && shift\nexec "%s" "$@"\n' "$REALPY" > "$TMP/pylaunch/py"; chmod +x "$TMP/pylaunch/py"
+PATH="$TMP/WindowsApps:$TMP/pylaunch:$SYS" "$ROOT/setup" > "$TMP/setup-py.out" 2>&1; rc=$?
+[ "$rc" = "0" ] && ok "setup uses py -3 when that is all there is" || bad "setup py exit $rc"
+check "py -3 saved" grep -qx -- "-3" "$CORE/python-path"
+
+echo "== Windows: hook entries ask for Git Bash =="
+fresh_home winshell
+EZ_HOOK_SHELL=bash "$ROOT/bin/ez-settings-hook" add SessionStart "" "\"$CORE/bin/ez-session-start\"" >/dev/null
+check "EZ_HOOK_SHELL adds shell: bash" grep -q '"shell": "bash"' "$SET"
+
+echo "== Windows helpers are present and plain =="
+for f in setup.cmd setup.ps1 install.ps1 install.sh; do check "$f exists" test -f "$ROOT/$f"; done
+check "install.sh parses" bash -n "$ROOT/install.sh"
+check "setup.cmd uses CRLF line endings" grep -q $'\r$' "$ROOT/setup.cmd"
 echo
 echo "passed: $pass   failed: $fail"
 [ "$fail" -eq 0 ]

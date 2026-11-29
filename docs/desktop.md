@@ -49,12 +49,12 @@ The no-code mode in the README works in any chat AI. See [other-agents-and-no-co
 |---|---|---|---|
 | `/ez-` slash commands | Yes | Yes | Skills load by name; slash commands are not documented for uploads |
 | Notes saved in your project | Yes | Yes | No project folder; the skill gives you text to save |
-| Helper tools | Yes | Yes, needs bash and python3 | No |
+| Helper tools | Yes | Yes, needs bash and Python 3 | No |
 | Always-on safety guards | Yes | Yes with Route A | No |
 | `/ez-careful`, `/ez-freeze`, `/ez-guard` | Yes | Yes | Not included |
 | 19 skills | 19 | 19 | 16 |
 
-On Windows, the helper tools are bash scripts and need bash and python3. If they are missing, the skills fall back to their no-shell mode.
+On Windows, the helper tools are bash scripts and need Git Bash (from Git for Windows) and Python 3. If they are missing, the skills fall back to their no-shell mode.
 
 ## Plugin route (not built yet)
 

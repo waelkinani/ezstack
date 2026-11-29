@@ -8,7 +8,7 @@ The roles, questions, procedures, and note formats are plain Markdown. They work
 - the always-on hooks registered in `settings.json`
 - the slash-command menu
 
-The helper tools in `bin/` run anywhere with `bash` and `python3`. Call them by path.
+The helper tools in `bin/` run anywhere with `bash` and Python 3 (they find it through `bin/ez-python`). Call them by path.
 
 ## Agents that read a skills folder
 

@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-"""ez-session-start: Claude Code SessionStart hook.
+#!/usr/bin/env bash
+''''exec bash "$(dirname "$0")/ez-python" "$0" "$@" # '''
+# Line 2 hands this file to a real Python 3 (see ez-python). Bash runs it, Python skips it.
+__doc__ = """ez-session-start: Claude Code SessionStart hook.
 
 If the project has an EZStack notes folder, add one short line of context so the
 agent knows where the project stands and can suggest /ez-resume. Prints nothing

@@ -2,7 +2,8 @@
 # EZStack setup. Installs the skills and helper tools for Claude Code.
 # EZStack by EZBiz, a product line of EZTeck. MIT licensed.
 #
-# Usage: ./setup [options]
+# Usage: bash setup [options]      (macOS, Linux, or Git Bash on Windows)
+#   On Windows you can also double-click setup.cmd, which finds Git Bash for you.
 #   --hooks            register the always-on safety hooks (this is the default)
 #   --no-guards        skip the always-on hooks; do not touch settings.json
 #   --no-hooks         same as --no-guards
@@ -14,11 +15,13 @@
 #   -h, --help         this text
 #
 # What it does, in order:
-#   1. checks bash, python3, git
+#   1. checks bash, git, and finds a Python 3 that really runs (python3, python, or py -3;
+#      the Windows Microsoft Store shortcut does not count)
 #   2. copies each skills/ez-* folder to <skills-dir>/ez-*
 #   3. copies bin/ and VERSION to <skills-dir>/ezstack/ (not a skill, just tools)
 #   4. registers the always-on safety hooks in settings.json (backs up the file first).
-#      Pass --no-guards to skip.
+#      Pass --no-guards to skip. Without a working Python the skills still install,
+#      the hooks are skipped, and setup ends with exit code 3 and the fix.
 # It never edits your CLAUDE.md, never sends anything over the network, and never
 # runs anything inside your projects.
 set -euo pipefail
@@ -50,15 +53,41 @@ say() { printf '%s\n' "$*"; }
 run() { if [ $DRY -eq 1 ]; then say "  would: $*"; else "$@"; fi; }
 
 command -v bash >/dev/null || { echo "setup: bash is required" >&2; exit 1; }
-command -v python3 >/dev/null || { echo "setup: python3 is required (hooks and several tools use it)" >&2; exit 1; }
 command -v git >/dev/null || say "warning: git not found. Review, ship, and retro need it."
+
+# Find a Python 3 that really runs. On Windows "python3" can be the Microsoft Store
+# shortcut, which only prints "Python was not found", so we test each candidate.
+IS_WINDOWS=0
+case "$(uname -s 2>/dev/null)" in MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;; esac
+PY_FOUND=""
+if [ -f "$SRC/bin/ez-python" ]; then
+  PY_FOUND="$(bash "$SRC/bin/ez-python" --find 2>/dev/null || true)"
+fi
+STATUS=0
+python_help() {
+  say ""
+  say "  ACTION NEEDED: no working Python 3 was found, so the 3 safety hooks were NOT turned on."
+  if [ -n "$(bash "$SRC/bin/ez-python" --store-stub 2>/dev/null)" ]; then
+    say "  The python3 on this computer is only the Microsoft Store shortcut, not real Python."
+  fi
+  say "  The skills are installed and work. To finish:"
+  say "    1. Install Python 3 from https://www.python.org/downloads/"
+  if [ $IS_WINDOWS -eq 1 ]; then
+    say "       On the first installer screen, tick \"Add python.exe to PATH\"."
+    say "    2. Close this window, open a new Git Bash (or double-click setup.cmd again)."
+    say "    3. Run: bash setup"
+  else
+    say "    2. Open a new terminal and run: bash setup"
+  fi
+  say "  Then check with: $CORE/bin/ez-doctor"
+}
 
 uninstall() {
   say "Removing EZStack from $SKILLS_DIR"
   if [ -x "$CORE/bin/ez-settings-hook" ]; then
-    [ $DRY -eq 1 ] || "$CORE/bin/ez-settings-hook" remove-all
+    [ $DRY -eq 1 ] || "$CORE/bin/ez-settings-hook" remove-all || say "warning: could not remove the hooks from $SETTINGS (needs Python). Remove the ezstack entries by hand."
   elif [ -x "$SRC/bin/ez-settings-hook" ] && [ -f "$SETTINGS" ]; then
-    [ $DRY -eq 1 ] || "$SRC/bin/ez-settings-hook" remove-all
+    [ $DRY -eq 1 ] || "$SRC/bin/ez-settings-hook" remove-all || say "warning: could not remove the hooks from $SETTINGS (needs Python). Remove the ezstack entries by hand."
   fi
   if [ -f "$CORE/manifest.txt" ]; then
     while read -r s; do
@@ -88,6 +117,11 @@ done
 
 say "EZStack $(cat "$SRC/VERSION") setup"
 say "  skills folder: $SKILLS_DIR"
+if [ -n "$PY_FOUND" ]; then
+  say "  python: $(printf '%s ' $PY_FOUND | sed 's/ $//')"
+else
+  say "  python: not found (skills will install, hooks need Python)"
+fi
 run mkdir -p "$SKILLS_DIR"
 
 # Refuse to clobber a skill with the same name that is not ours.
@@ -111,6 +145,8 @@ else
   run chmod +x "$CORE/bin/"*
 fi
 run cp "$SRC/VERSION" "$CORE/VERSION"
+# Remember which Python works, so hooks start fast and skip the Store shortcut.
+if [ -n "$PY_FOUND" ] && [ $DRY -eq 0 ]; then printf '%s\n' "$PY_FOUND" > "$CORE/python-path"; fi
 
 # Rewrite the tool path inside copied skills when the install folder is not the default.
 DEFAULT_CORE="$HOME/.claude/skills/ezstack"
@@ -122,13 +158,12 @@ install_skill() {
   else
     run cp -R "$SRC/skills/$s" "$SKILLS_DIR/$s"
     if [ "$CORE" != "$DEFAULT_CORE" ] && [ $DRY -eq 0 ]; then
-      python3 - "$SKILLS_DIR/$s/SKILL.md" "$CORE" << 'PY'
-import sys
-p, core = sys.argv[1], sys.argv[2]
-t = open(p, encoding="utf-8").read()
-t = t.replace("$HOME/.claude/skills/ezstack", core).replace("~/.claude/skills/ezstack", core)
-open(p, "w", encoding="utf-8").write(t)
-PY
+      # Plain bash, so this works even before Python is installed.
+      local f="$SKILLS_DIR/$s/SKILL.md" text
+      text="$(cat "$f"; printf x)"; text="${text%x}"
+      text="${text//'$HOME/.claude/skills/ezstack'/$CORE}"
+      text="${text//'~/.claude/skills/ezstack'/$CORE}"
+      printf '%s' "$text" > "$f"
     fi
   fi
 }
@@ -141,20 +176,38 @@ say "  installed $(echo $skills | wc -w | tr -d ' ') skills and the tools folder
 
 # Hooks are on by default. --no-guards (or --no-hooks) skips them.
 HOOK_TOOL="$CORE/bin/ez-settings-hook"
-if [ "$HOOKS" = yes ] && [ $DRY -eq 0 ]; then
-  "$HOOK_TOOL" add PreToolUse "Bash" "\"$CORE/bin/ez-careful-check\""
-  "$HOOK_TOOL" add PreToolUse "Edit|Write|MultiEdit|NotebookEdit" "\"$CORE/bin/ez-freeze-check\""
+# Claude Code on Windows runs hooks through Git Bash. Say so in each entry.
+[ $IS_WINDOWS -eq 1 ] && export EZ_HOOK_SHELL=bash
+register_hooks() {
+  "$HOOK_TOOL" add PreToolUse "Bash" "\"$CORE/bin/ez-careful-check\"" &&
+  "$HOOK_TOOL" add PreToolUse "Edit|Write|MultiEdit|NotebookEdit" "\"$CORE/bin/ez-freeze-check\"" &&
   "$HOOK_TOOL" add SessionStart "" "\"$CORE/bin/ez-session-start\""
-  say "  hooks registered in $SETTINGS"
+}
+if [ "$HOOKS" = yes ] && [ $DRY -eq 0 ] && [ -z "$PY_FOUND" ]; then
+  STATUS=3
+elif [ "$HOOKS" = yes ] && [ $DRY -eq 0 ]; then
+  if register_hooks; then
+    say "  hooks registered in $SETTINGS"
+  else
+    say "  WARNING: the hooks could not be registered in $SETTINGS (see the message above)."
+    say "           The skills still work. Fix the message, then run: bash setup"
+    STATUS=3
+  fi
 elif [ "$HOOKS" = yes ]; then
   say "  would: register 3 hooks in $SETTINGS"
+  [ -n "$PY_FOUND" ] || say "  note: no working Python 3 found, so a real run would skip the hooks and tell you how to fix it"
 else
   say "  hooks: not registered (--no-guards). The /ez-careful, /ez-freeze and /ez-guard skills still work per session."
   say "         To turn the always-on hooks on later: ./setup --hooks"
 fi
 
+[ $STATUS -eq 3 ] && [ -z "$PY_FOUND" ] && python_help
+
 say ""
 say "Next steps:"
 say "  1. Restart Claude Code so it sees the new skills."
-say "  2. In your project folder, run /ez-start."
+say "  2. Open Claude Code in ANY project folder and type /ez-start."
+say "     The skills live in $SKILLS_DIR, so they work from every folder."
+say "     Keep this EZStack folder ($SRC) only to update later: git pull, then bash setup."
 say "  3. Check health any time: $CORE/bin/ez-doctor"
+exit $STATUS

@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-"""ez-freeze-check: Claude Code PreToolUse hook for Edit, Write, MultiEdit, NotebookEdit.
+#!/usr/bin/env bash
+''''exec bash "$(dirname "$0")/ez-python" "$0" "$@" # '''
+# Line 2 hands this file to a real Python 3 (see ez-python). Bash runs it, Python skips it.
+__doc__ = """ez-freeze-check: Claude Code PreToolUse hook for Edit, Write, MultiEdit, NotebookEdit.
 
 If a freeze folder is set (see ez-freeze), any file edit outside that folder is
 denied. Writes inside the notes folder (ezstack-notes) are always allowed so the
@@ -31,7 +33,9 @@ def main():
             path = os.path.join(data.get("cwd") or os.getcwd(), path)
         real = os.path.realpath(path)
         root_real = os.path.realpath(root)
-        if real == root_real or real.startswith(root_real + os.sep):
+        # normcase makes the match case-insensitive on Windows and changes nothing elsewhere.
+        r, rr = os.path.normcase(real), os.path.normcase(root_real)
+        if r == rr or r.startswith(rr.rstrip(os.sep) + os.sep):
             return
         if "ezstack-notes" in real.split(os.sep):
             return

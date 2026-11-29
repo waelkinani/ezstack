@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# ez-python: run a real Python 3 for the EZStack tools.
+# On Windows, "python3" is often the Microsoft Store shortcut: a stub that only prints
+# "Python was not found" and fails. This picks a Python that really runs instead.
+#
+# Usage: ez-python [python arguments]   run Python with these arguments
+#        ez-python --find               print the Python command it would use (one word per line), or exit 1
+#        ez-python --store-stub         print the names (python3, python) that are only the Store shortcut
+#
+# Order tried: $EZ_PYTHON, the choice setup saved in python-path next to bin/,
+# then python3, python, and the Windows launcher "py -3". A candidate only counts
+# if it runs "import sys" and reports version 3.
+# EZStack by EZBiz, a product line of EZTeck. MIT licensed.
+set -u
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+saved="$(dirname "$here")/python-path"
+export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
+
+works() { "$@" -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1 < /dev/null; }
+
+PY=()
+find_py() {
+  local c p line
+  if [ -n "${EZ_PYTHON:-}" ] && works "$EZ_PYTHON"; then PY=("$EZ_PYTHON"); return 0; fi
+  if [ -f "$saved" ]; then
+    PY=()
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line%$'\r'}"
+      [ -n "$line" ] && PY+=("$line")
+    done < "$saved"
+    # Fast path for hooks: trust the saved choice while it still exists.
+    if [ ${#PY[@]} -eq 1 ] && [ -x "${PY[0]}" ]; then return 0; fi
+    if [ ${#PY[@]} -gt 1 ] && command -v "${PY[0]}" >/dev/null 2>&1; then return 0; fi
+    PY=()
+  fi
+  for c in python3 python; do
+    p="$(command -v "$c" 2>/dev/null)" || continue
+    if works "$p"; then PY=("$p"); return 0; fi
+  done
+  if command -v py >/dev/null 2>&1 && works py -3; then PY=(py -3); return 0; fi
+  return 1
+}
+
+store_stubs() {
+  local c p
+  for c in python3 python; do
+    p="$(command -v "$c" 2>/dev/null)" || continue
+    case "$p" in
+      *WindowsApps*) works "$p" || echo "$c" ;;
+    esac
+  done
+}
+
+case "${1:-}" in
+  --find) find_py || exit 1; printf '%s\n' "${PY[@]}"; exit 0 ;;
+  --store-stub) store_stubs; exit 0 ;;
+esac
+
+if ! find_py; then
+  {
+    echo "ezstack: no working Python 3 found."
+    [ -n "$(store_stubs)" ] && echo "  The python3 on this computer is only the Microsoft Store shortcut, not real Python."
+    echo "  Install Python 3 from https://www.python.org/downloads/"
+    echo "  (on Windows, tick \"Add python.exe to PATH\" in the installer), then run EZStack setup again."
+  } >&2
+  exit 1
+fi
+exec "${PY[@]}" "$@"

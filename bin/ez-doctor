@@ -12,7 +12,16 @@ warn() { printf 'warn  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; fails=$((fails+1)); }
 
 [ -f "$core/VERSION" ] && ok "EZStack version $(cat "$core/VERSION")" || warn "no VERSION file next to bin"
-command -v python3 >/dev/null && ok "python3 found" || fail "python3 missing: the hooks and several tools need it"
+py_fix="Fix: install Python 3 from https://www.python.org/downloads/ (Windows: tick \"Add python.exe to PATH\"), open a new terminal, then run bash setup in your ezstack folder"
+stubs="$("$here/ez-python" --store-stub 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+if py="$("$here/ez-python" --find 2>/dev/null)"; then
+  ok "python works: $(printf '%s ' $py | sed 's/ $//')"
+  [ -n "$stubs" ] && ok "skipping the Microsoft Store shortcut for: $stubs"
+elif [ -n "$stubs" ]; then
+  warn "no real Python 3: '$stubs' is only the Microsoft Store shortcut. Hooks and several tools will not run. $py_fix (or turn the python aliases off in Settings > Apps > Advanced app settings > App execution aliases, after installing Python)"
+else
+  warn "no working Python 3 found. Hooks and several tools will not run. $py_fix"
+fi
 command -v git >/dev/null && ok "git found" || warn "git missing: review, ship, and retro need it"
 command -v curl >/dev/null && ok "curl found" || warn "curl missing: API checks by hand need it"
 
@@ -31,14 +40,20 @@ fi
 
 settings="${EZ_SETTINGS:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json}"
 if [ -f "$settings" ]; then
-  n="$("$here/ez-settings-hook" list 2>/dev/null | grep -c . || true)"
-  if "$here/ez-settings-hook" list 2>/dev/null | grep -q "no EZStack hooks"; then
-    warn "always-on hooks are not registered (optional). Re-run ./setup --hooks to turn them on"
+  if hooks_out="$("$here/ez-settings-hook" list 2>/dev/null)"; then
+    n="$(printf '%s\n' "$hooks_out" | grep -c 'matcher=' || true)"
+    if [ "$n" -ge 3 ]; then
+      ok "always-on hooks registered ($n)"
+    elif [ "$n" -eq 0 ]; then
+      warn "always-on hooks registered (0): the safety hooks are off. Fix: run bash setup in your ezstack folder. Skip this if you chose --no-guards."
+    else
+      warn "only $n of 3 always-on hooks registered. Fix: run bash setup --hooks in your ezstack folder"
+    fi
   else
-    ok "always-on hooks registered ($n)"
+    warn "could not read the hooks in $settings (this needs a working Python 3). $py_fix"
   fi
 else
-  warn "no settings.json yet at $settings"
+  warn "no settings.json yet at $settings, so the always-on hooks are off. Fix: run bash setup --hooks in your ezstack folder"
 fi
 ok "careful check is $("$here/ez-config" get careful)"
 "$here/ez-freeze" status | sed 's/^/ok    /'

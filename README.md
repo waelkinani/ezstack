@@ -85,23 +85,70 @@ Notes live in an `ezstack-notes/` folder inside your project. They are plain Mar
 
 ## Install for Claude Code
 
-**Requirements:** [Claude Code](https://code.claude.com/docs), `git`, `bash`, and `python3`. macOS, Linux, and Windows through WSL. Nothing else to install, no package manager, no build step.
+**Requirements:** [Claude Code](https://code.claude.com/docs), `git`, `bash`, and Python 3. Works on macOS, Linux, and Windows (with Git for Windows, which Claude Code on Windows uses anyway). No package manager, no build step.
+
+### Quick setup
+
+**Windows, one line.** Open PowerShell (Start menu, type PowerShell) and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/waelkinani/ezstack/main/install.ps1 | iex
+```
+
+**Windows, double-click.** If you already cloned or unzipped EZStack, open the folder and double-click `setup.cmd`. It finds Git Bash, checks Python, runs setup, and tells you what happened.
+
+**macOS and Linux, one line.** Open Terminal and paste:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/waelkinani/ezstack/main/install.sh | bash
+```
+
+Both one-liners only do two things: clone EZStack into a folder called `ezstack` in your home folder (or `git pull` if it is already there), then run setup. Read [install.ps1](install.ps1) or [install.sh](install.sh) first if you like.
+
+Then restart Claude Code, open it in **any** project folder, and type `/ez-start`.
+
+> **Windows note.** PowerShell and Git Bash are different. In PowerShell 5.1, `cd ezstack && ./setup` fails because `&&` is not allowed there, and `setup` is a bash script anyway. Use the one line above, double-click `setup.cmd`, or open **Git Bash** and run `bash setup`. If Python is missing, Windows may answer with "Python was not found ... Microsoft Store". That is a shortcut, not Python. Install Python from [python.org](https://www.python.org/downloads/), tick **Add python.exe to PATH**, and run setup again.
+
+### Where everything lives
+
+![Where EZStack lives: the skills in ~/.claude/skills, the EZStack folder as installer source, and your projects with their own notes](docs/images/where-it-lives.png)
+
+```
+  YOUR HOME FOLDER
+  |
+  |-- .claude/skills/          1. THE SKILLS (global, installed once)
+  |     ez-start/ ez-plan/ ...    Claude Code finds them from every folder.
+  |     ezstack/bin/              Helper tools and safety hooks.
+  |
+  |-- ezstack/                 2. THE EZSTACK FOLDER (installer source)
+  |     setup, setup.cmd          Can live anywhere. Keep it to update:
+  |                               git pull, then run setup again.
+  |
+  |-- any-project/             3. YOUR PROJECTS (as many as you like)
+        ezstack-notes/            Made the first time a skill saves notes there.
+                                  Each project keeps its own notes.
+```
+
+You do not create a special folder for EZStack projects, and you do not copy anything into your projects. Open Claude Code in any folder, old or new, and the `/ez-` commands are there. The only thing EZStack writes inside a project is its `ezstack-notes/` folder, and only when you run a skill there. Your settings (like careful on or off) live in `~/.ezstack/`.
+
+### Manual setup
 
 ```bash
 git clone --depth 1 https://github.com/waelkinani/ezstack.git
-cd ezstack && ./setup
+cd ezstack
+bash setup
 ```
 
-Then restart Claude Code so it sees the new skills, open your project folder, and type `/ez-start`.
+On Windows, run those three lines in **Git Bash**, not PowerShell. Type them rather than pasting if the paste adds odd characters.
 
-`./setup` does four things and prints each one:
+`setup` does four things and prints each one:
 
-1. Checks `bash`, `python3`, and `git`.
+1. Checks `bash` and `git`, and finds a Python 3 that really runs (`python3`, `python`, or `py -3`). The Windows Microsoft Store shortcut does not count.
 2. Copies each `skills/ez-*` folder into `~/.claude/skills/`, one folder per skill, which is where Claude Code looks. It will not overwrite a skill with the same name that EZStack did not install, unless you pass `--force`.
 3. Copies the helper tools to `~/.claude/skills/ezstack/` (a tools folder, not a skill).
 4. Registers the always-on safety hooks (careful, freeze, and session start) in `settings.json`. It makes a timestamped backup first. Pass `--no-guards` to skip.
 
-It never edits your CLAUDE.md, never sends anything over the network, and never runs anything inside your projects.
+If no working Python is found, steps 1 to 3 still happen, the hooks are skipped, and setup ends with exit code 3 and the exact fix. It never edits your CLAUDE.md, never sends anything over the network, and never runs anything inside your projects.
 
 Options:
 
@@ -116,13 +163,15 @@ Options:
 | `--dry-run` | Show what would happen and change nothing |
 | `--uninstall` | Remove skills, tools, and hooks. Your notes and settings in `~/.ezstack` stay |
 
-Check health any time:
+Check health any time (in Git Bash on Windows):
 
 ```bash
 ~/.claude/skills/ezstack/bin/ez-doctor
 ```
 
-To update, pull the repository and run `./setup` again. To remove EZStack, run `./setup --uninstall`. More detail is in [docs/install.md](docs/install.md).
+Every line should say `ok`. A `warn` line says what to run to fix it.
+
+To update, run the same one-liner again, or `git pull` in the EZStack folder and run setup again. To remove EZStack, run `bash setup --uninstall`. More detail is in [docs/install.md](docs/install.md).
 
 ## Claude Code desktop (no terminal)
 
@@ -146,7 +195,7 @@ You do not need a terminal. The Claude desktop app has a **Code** tab that runs 
 |---|---|---|---|
 | `/ez-` slash commands | Yes | Yes | Skills load by name; slash commands are not documented for uploads |
 | Notes saved in your project | Yes | Yes | No project folder; the skill gives you text to save |
-| Helper tools (`ez-notes`, `ez-doctor`) | Yes | Yes, needs bash and python3 | No |
+| Helper tools (`ez-notes`, `ez-doctor`) | Yes | Yes, needs bash and Python 3 | No |
 | Always-on safety guards (hooks) | Yes | Yes with Route A | No, hooks exist only in Claude Code |
 | `/ez-careful`, `/ez-freeze`, `/ez-guard` | Yes | Yes | Not included |
 
@@ -246,7 +295,9 @@ See [docs/other-agents-and-no-code.md](docs/other-agents-and-no-code.md) for a l
 ## Repository layout
 
 ```
-setup                  installer (also --uninstall)
+setup                  installer for macOS, Linux, and Git Bash (also --uninstall)
+setup.cmd, setup.ps1   Windows double-click setup (finds Git Bash, runs setup)
+install.sh, install.ps1  one-line installers (git clone, then setup)
 VERSION
 bin/                   helper tools and hooks (ez-notes, ez-detect, ez-probe, ...)
 skills/ez-*/SKILL.md   one folder per slash command

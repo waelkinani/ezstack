@@ -1,5 +1,7 @@
-#!/usr/bin/env python3
-"""ez-careful-check: Claude Code PreToolUse hook for the Bash tool.
+#!/usr/bin/env bash
+''''exec bash "$(dirname "$0")/ez-python" "$0" "$@" # '''
+# Line 2 hands this file to a real Python 3 (see ez-python). Bash runs it, Python skips it.
+__doc__ = """ez-careful-check: Claude Code PreToolUse hook for the Bash tool.
 
 Reads the hook JSON on stdin. If the command looks destructive or looks like it
 publishes, sends, or spends, it answers with a permission decision:

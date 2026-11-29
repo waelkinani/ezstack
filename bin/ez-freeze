@@ -11,7 +11,10 @@ case "${1:-status}" in
     [ $# -eq 2 ] || ez_die "usage: ez-freeze on DIR"
     [ -d "$2" ] || ez_die "not a folder: $2"
     mkdir -p "$EZ_STATE"
-    ( cd "$2" && pwd -P ) > "$FILE"
+    dir="$(cd "$2" && pwd -P)"
+    # On Windows (Git Bash), save C:/Users/... so the Python hook reads the same folder.
+    command -v cygpath >/dev/null 2>&1 && dir="$(cygpath -m "$dir")"
+    printf '%s\n' "$dir" > "$FILE"
     printf 'frozen to %s\n' "$(cat "$FILE")"
     ;;
   off)

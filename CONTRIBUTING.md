@@ -35,7 +35,7 @@ Each role has: a header with `name` (matching its folder), `license`, and a `des
 
 ## Ground rules for tools and hooks
 
-- Standard library only (`bash`, `python3`).
+- Standard library only (`bash`, Python 3). Python tools start with the two-line `ez-python` header (copy it from any `bin/` Python tool) so they also run where `python3` is missing or is the Windows Store shortcut.
 - Read only unless the tool exists to write, and then limit what it writes.
 - Never log command text or secrets.
 - Hooks must fail open and must never print anything but the documented JSON.
